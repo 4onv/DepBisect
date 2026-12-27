@@ -45,3 +45,15 @@ Boundary and unknown outcomes, partial results, uv projection, no-overwrite
 behavior and concurrent target creation are covered by unit tests. Python 3.10
 and remote CI were not run for v0.3.0 locally; the uv-specific test is skipped
 when tomllib is unavailable. No source distribution or PyPI publication was made.
+
+## v0.5.0 release candidate verification
+
+Python 3.12 on Linux x86-64: 65 unit/CLI regression tests passed.
+The existing six-change synthetic fixture ran with `--repeats 2 --budget 32`
+in a network-isolated environment: 16 fresh-venv executions (10 PASS, 6 FAIL,
+0 UNKNOWN), eight candidate groups, verified 1-minimal FOUND for alpha/beta.
+Mixed results, UNKNOWN results, incomplete group budgets, cache reuse, JSON
+attempt group indices, invalid repeat counts, and no flaky candidate export
+are covered. Virtual-root metadata matching/mismatch, missing metadata, and
+compatible repeated non-root metadata are also covered. Windows/macOS and
+remote CI for this candidate were not run locally.

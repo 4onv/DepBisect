@@ -106,14 +106,30 @@ You can opt into network-backed package installation with `--allow-index`;
 default installation is offline and only prebuilt wheels are accepted.
 `--json` emits trials, result, source snapshot SHA-256 hashes, package counts,
 PASS/FAIL/UNKNOWN totals, grouped unknown reasons and an actionable next step. Set
-`--budget` for maximum candidate count (default 64) and `--timeout` per
+`--budget` for maximum actual probe executions (default 64) and `--timeout` per
 subprocess (default 120 seconds).
 
 Each trial records the elapsed time for one fresh probe, including environment
 setup, installation, dependency checks and the test command. In `--json`,
 `trials[].duration_seconds` and `summary.total_probe_seconds` are numeric seconds.
-The total includes PASS, FAIL and UNKNOWN probes. Cache hits and candidates
+The total includes individual PASS, FAIL and UNKNOWN probes (not candidate-group outcomes). Cache hits and candidates
 skipped for lack of budget add no trials or time.
+
+### Check repeated trials for flaky tests
+
+Use `bisect --repeats N` (default 1) to run each unique candidate in N
+fresh environments, including the known-good and known-bad snapshots.
+Only unanimous PASS or unanimous FAIL establishes that candidate outcome.
+Mixed results and any UNKNOWN observation produce aggregate UNKNOWN.
+`--budget` counts actual executions, not groups: if fewer than N executions
+remain, the entire new group is skipped (UNKNOWN), and no partial group
+can certify a result. Cached groups cost no additional executions.
+For example, `--repeats 3 --budget 60` permits at most 20 unique candidates.
+Use `--progress` to see each actual attempt; `--json` keeps the individual
+`trials` and adds `repeated_candidates` with aggregate `outcome` and
+zero-based `trial_indices`, plus `summary.repeats` and `remaining_budget`.
+This is a consistency check, not statistical proof that a test is stable.
+The single-snapshot `probe` command still runs exactly once.
 
 Add `--progress` to `bisect` to see each probe start and finish on stderr.
 Each line shows the probe number, budget and candidate size. The completion
