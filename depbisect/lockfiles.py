@@ -5,7 +5,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-from .core import PIN, canonical, read_pins
+from .core import DIST_NAME, PIN, canonical, read_pins
 
 try:
     import tomllib
@@ -69,7 +69,7 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
             # Markers, explicit versions, extra and source selectors require resolving a fork.
             keys_only(entry, {"name"}, label)
             name = entry.get("name")
-            if not isinstance(name, str) or not PIN.fullmatch(f"{name}==1"):
+            if not isinstance(name, str) or not DIST_NAME.fullmatch(name):
                 reject(f"{label} contains an invalid dependency name")
             names.append(canonical(name))
         if len(names) != len(set(names)):
@@ -83,7 +83,8 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
             reject(f"{label}.requires-dist must be an array")
         for requirement in requirements:
             keys_only(requirement, {"name", "specifier"}, label)
-            if not isinstance(requirement.get("name"), str):
+            req_name = requirement.get("name")
+            if not isinstance(req_name, str) or not DIST_NAME.fullmatch(req_name):
                 reject(f"{label} contains an invalid requirement name")
             if "specifier" in requirement and not isinstance(requirement["specifier"], str):
                 reject(f"{label} contains an invalid requirement specifier")
