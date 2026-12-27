@@ -37,6 +37,36 @@ class CliTimeoutTests(unittest.TestCase):
             "test.py",
         ]
 
+    def test_runtime_metadata_does_not_change_probes(self):
+        from depbisect import __version__
+        histories = []
+        for mode in ("offline", "allow-index"):
+            args = self._base_args("1.5")
+            if mode == "allow-index":
+                args.insert(3, "--allow-index")
+            history = []
+            histories.append(history)
+
+            def probe(changes):
+                history.append(list(changes))
+                return (Outcome.FAIL if changes else Outcome.PASS, "test")
+
+            with patch("depbisect.__main__.Runner", return_value=probe), \
+                    patch("depbisect.__main__.platform") as system, \
+                    contextlib.redirect_stdout(io.StringIO()) as output:
+                system.python_version.return_value = "3.12.0"
+                system.python_implementation.return_value = "CPython"
+                system.system.return_value = "Linux"
+                system.machine.return_value = "aarch64"
+                self.assertEqual(main(args), 0)
+            self.assertEqual(json.loads(output.getvalue())["runtime"], {
+                "depbisect_version": __version__, "python_version": "3.12.0",
+                "python_implementation": "CPython", "os": "Linux",
+                "architecture": "aarch64", "index_mode": mode,
+            })
+        self.assertTrue(histories[0])
+        self.assertEqual(*histories)
+
     def test_rejects_non_finite_and_nonpositive_timeouts_before_runner(self):
         for raw in ("nan", "NaN", "inf", "+inf", "-inf", "Infinity", "0", "-0", "-1", "-0.5"):
             with self.subTest(timeout=raw):
