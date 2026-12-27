@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 from collections import Counter
 from . import __version__
-from .core import diff, isolate
+from .core import apply, diff, isolate, Outcome
 from .lockfiles import read_snapshot, validate_pair
 from .runner import Runner
 
@@ -34,6 +34,8 @@ def main(argv=None):
             p.add_argument("--wheelhouse", type=Path)
             p.add_argument("--allow-index", action="store_true")
             p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
+            p.add_argument("--write-candidate", type=Path, metavar="FILE",
+                           help="export observed failing pins to a new flat snapshot (FOUND or PARTIAL)")
             p.add_argument("--budget", type=int, default=64)
             p.add_argument("--timeout", type=float, default=120)
             p.add_argument("--test", nargs="+", required=True,
@@ -70,6 +72,12 @@ def main(argv=None):
             parser.error("--project must be a dedicated project directory")
         if args.budget < 2 or args.timeout <= 0:
             parser.error("budget must be >= 2 and timeout > 0")
+        if args.write_candidate is not None:
+            target = args.write_candidate
+            if target.exists() or target.is_symlink():
+                parser.error("--write-candidate must name a new file; existing files are not overwritten")
+            if not target.parent.is_dir():
+                parser.error("--write-candidate parent directory must exist")
         runner = Runner(good, args.project, args.wheelhouse, args.test + extra,
                         args.timeout, args.allow_index)
         result = isolate(changes, runner, args.budget)
@@ -95,6 +103,30 @@ def main(argv=None):
             report["reproducibility_note"] = (
                 "The uv locks are projected to package name/version pins, not uv sync or hash-verified installs."
             )
+        if args.write_candidate is not None:
+            # Only export a candidate that actually failed, never a boundary
+            # failure or a candidate inferred from unknown test outcomes.
+            observed_failure = result.status in ("FOUND", "PARTIAL") and any(
+                trial.changes == result.changes and trial.outcome == Outcome.FAIL
+                for trial in result.trials
+            )
+            if observed_failure:
+                pins = apply(good, result.changes)
+                # Exclusive creation also protects against a target created
+                # while probes were running, including a dangling symlink.
+                with args.write_candidate.open("x", encoding="utf-8", newline="\n") as stream:
+                    stream.write("".join(f"{name}=={version}\n" for name, version in sorted(pins.items())))
+                report["candidate_export"] = {
+                    "status": "WRITTEN",
+                    "package_count": len(pins),
+                    "one_minimal": result.one_minimal,
+                    "format": "flat-pins",
+                }
+            else:
+                report["candidate_export"] = {
+                    "status": "NOT_WRITTEN",
+                    "reason": "no observed failing candidate available",
+                }
         if args.json:
             print(json.dumps(report, indent=2))
         else:
@@ -107,6 +139,13 @@ def main(argv=None):
             for trial in result.trials:
                 print(f"  {trial.outcome.value:7} [{', '.join(c.name for c in trial.changes) or 'baseline'}] {trial.reason}")
             print(f"Next: {report['next_step']}")
+            if "candidate_export" in report:
+                export = report["candidate_export"]
+                if export["status"] == "WRITTEN":
+                    print(f"Candidate snapshot: {args.write_candidate} ({export['package_count']} pins; "
+                          f"verified 1-minimal: {export['one_minimal']})")
+                else:
+                    print(f"Candidate snapshot not written: {export['reason']}")
             if "reproducibility_note" in report:
                 print(report["reproducibility_note"])
         return 0 if result.status == "FOUND" else 2

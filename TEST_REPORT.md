@@ -32,3 +32,16 @@ The test now creates its own temporary wheelhouse, and CI matrix failures no lon
 cancel sibling jobs. The updated clean-source test suite passes locally. Remote CI
 results for the correction are not yet claimed.
 Windows/macOS and newer uv lock revisions are not verified.
+
+## v0.3.0 candidate export verification
+
+Python 3.12.16 on Linux x86-64; 23 unit/CLI regression tests passed.
+The offline demo executed eight real fresh-venv probes: five PASS, three FAIL,
+zero UNKNOWN. It returned FOUND (verified 1-minimal), exporting six sorted pins
+with alpha and beta at 2.0, all four other packages at 1.0. The standard diff
+command confirmed exactly those two upgrades. An additional independent
+fresh-venv replay of the exported snapshot returned FAIL (test exit 1).
+Boundary and unknown outcomes, partial results, uv projection, no-overwrite
+behavior and concurrent target creation are covered by unit tests. Python 3.10
+and remote CI were not run for v0.3.0 locally; the uv-specific test is skipped
+when tomllib is unavailable. No source distribution or PyPI publication was made.

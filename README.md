@@ -90,6 +90,27 @@ PASS/FAIL/UNKNOWN totals, grouped unknown reasons and an actionable next step. S
 `--budget` for maximum candidate count (default 64) and `--timeout` per
 subprocess (default 120 seconds).
 
+## Export a failing candidate (v0.3)
+
+Save the exact candidate package pins for reproducing the failure outside the
+search, instead of manually combining the reported changes with the baseline:
+
+```bash
+python -m depbisect bisect demo/good.txt demo/bad.txt --project demo/project --wheelhouse demo/wheelhouse --execute --write-candidate failing.txt --test python test_regression.py
+python -m depbisect diff demo/good.txt failing.txt
+```
+
+The output is a sorted, complete flat name/version snapshot of the observed
+failing candidate, including additions and removals. FOUND means it is verified
+1-minimal under the test oracle; PARTIAL means it failed but minimality remains
+unverified (the command still exits 2). If the boundary conditions fail, no
+file is created. Existing files are never overwritten; choose a new path in
+an existing directory. When used with `--json`, the report adds a
+`candidate_export` object describing whether the export was written and its
+minimality status. An exported uv candidate is a flat pin projection, not a
+hash-verified uv.lock. Reproduce it using the same trusted wheelhouse and test
+environment.
+
 ## Native uv.lock support (v0.2)
 
 For a supported uv lock, name it `uv.lock` or another filename ending in `.lock`.
