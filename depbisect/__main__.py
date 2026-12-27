@@ -59,6 +59,8 @@ def _validate_execution_args(parser, args):
         parser.error("budget must be >= 2 and timeout must be a finite number > 0")
     elif invalid_timeout:
         parser.error("timeout must be a finite number > 0")
+    if args.mode == "bisect" and args.repeats < 1:
+        parser.error("repeats must be a positive integer")
 
 
 def _runtime(args):
@@ -128,6 +130,8 @@ def main(argv=None):
             p.add_argument("--write-candidate", type=Path, metavar="FILE",
                            help="export observed failing pins to a new flat snapshot (FOUND or PARTIAL)")
             p.add_argument("--budget", type=int, default=64)
+            p.add_argument("--repeats", type=int, default=1,
+                           help="run each candidate N times; mixed/UNKNOWN results are UNKNOWN (default: 1)")
             p.add_argument("--progress", action="store_true", help="show live probe progress on stderr")
             p.add_argument("--timeout", type=float, default=120)
             p.add_argument("--test", nargs="+", required=True,
@@ -181,7 +185,7 @@ def main(argv=None):
         runner = Runner(good, args.project, args.wheelhouse, args.test + extra,
                         args.timeout, args.allow_index)
         probe = _with_progress(runner, args.budget) if args.progress else runner
-        result = isolate(changes, probe, args.budget)
+        result = isolate(changes, probe, args.budget, repeats=args.repeats)
         report = asdict(result)
         if args.json:
             report["runtime"] = _runtime(args)
@@ -202,7 +206,24 @@ def main(argv=None):
                 trial.reason for trial in result.trials if trial.outcome.value == "UNKNOWN"
             )),
         }
+        if args.repeats > 1:
+            # Core records every execution, grouped contiguously by candidate.
+            groups = []
+            for start in range(0, len(result.trials), args.repeats):
+                attempts = result.trials[start:start + args.repeats]
+                outcomes = [t.outcome for t in attempts]
+                aggregate = outcomes[0] if all(o == outcomes[0] for o in outcomes) else Outcome.UNKNOWN
+                groups.append({
+                    "changes": [asdict(c) for c in attempts[0].changes],
+                    "outcome": aggregate.value,
+                    "trial_indices": list(range(start, start + len(attempts))),
+                })
+            report["repeated_candidates"] = groups
+            report["summary"]["repeats"] = args.repeats
+            report["summary"]["remaining_budget"] = args.budget - len(result.trials)
         report["next_step"] = _next_step(result)
+        if args.repeats > 1 and result.status != "FOUND":
+            report["next_step"] += " Inspect repeated candidate outcomes and allow sufficient budget for all repetitions."
         if good_snapshot.format == "uv":
             report["reproducibility_note"] = _UV_PROJECTION_NOTE
         if args.write_candidate is not None:
@@ -237,6 +258,10 @@ def main(argv=None):
             print(
                 "Outcomes: " + ", ".join(f"{outcome}={count}" for outcome, count in report["summary"]["outcomes"].items())
             )
+            if args.repeats > 1:
+                aggregates = Counter(g["outcome"] for g in report["repeated_candidates"])
+                print(f"Repeats: {args.repeats}; candidate outcomes: " +
+                      ", ".join(f"{o}={aggregates[o]}" for o in ("PASS", "FAIL", "UNKNOWN")))
             for change in result.changes:
                 print(f"  {change}")
             if result.unknown_removals:

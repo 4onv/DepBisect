@@ -117,9 +117,12 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
 
     def validate_metadata(metadata, label):
         keys_only(metadata, {"requires-dist"}, label)
-        requirements = metadata.get("requires-dist", [])
+        if "requires-dist" not in metadata:
+            return None
+        requirements = metadata["requires-dist"]
         if not isinstance(requirements, list):
             reject(f"{label}.requires-dist must be an array")
+        names = []
         for requirement in requirements:
             keys_only(requirement, {"name", "specifier"}, label)
             req_name = requirement.get("name")
@@ -127,6 +130,8 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
                 reject(f"{label} contains an invalid requirement name")
             if "specifier" in requirement and not isinstance(requirement["specifier"], str):
                 reject(f"{label} contains an invalid requirement specifier")
+            names.append(canonical(req_name))
+        return names
 
     def version_tuple(parts):
         return tuple(int(part or "0") for part in parts)
@@ -155,6 +160,7 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
     pins = {}
     graph = {}
     root = None
+    root_metadata_names = None
     for package in packages:
         keys_only(
             package, {"name", "version", "source", "dependencies", "metadata", "sdist", "wheels"}, "package"
@@ -166,8 +172,9 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
         if name in graph:
             reject(f"multiple entries for {name}")
         graph[name] = dependencies(package.get("dependencies", []), f"dependencies of {name}")
+        metadata_names = None
         if "metadata" in package:
-            validate_metadata(package["metadata"], f"metadata of {name}")
+            metadata_names = validate_metadata(package["metadata"], f"metadata of {name}")
 
         source = package.get("source")
         if source == {"virtual": "."}:
@@ -175,6 +182,7 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
                 reject("multiple virtual project roots")
             if "wheels" in package or "sdist" in package:
                 reject("virtual root cannot have distribution artifacts")
+            root_metadata_names = metadata_names
             root = name
             continue
         if source != {"registry": _PYPI}:
@@ -221,6 +229,11 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
             pending.extend(graph[name])
     if reachable != graph.keys():
         reject("lock contains packages outside the virtual root dependency closure")
+    if root_metadata_names is not None:
+        if len(root_metadata_names) != len(set(root_metadata_names)):
+            reject("virtual root metadata.requires-dist contains duplicate requirements")
+        if set(root_metadata_names) != set(graph[root]):
+            reject("virtual root metadata.requires-dist does not match its dependencies")
     return Snapshot(pins, "uv", root, normalized_range, lower, upper, direct_dependencies=frozenset(graph[root]))
 
 

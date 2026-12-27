@@ -73,24 +73,31 @@ class Result:
     unknown_removals: tuple[str, ...] = ()
     budget_skipped_removals: tuple[str, ...] = ()
 
-def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64) -> Result:
+def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, repeats: int = 1) -> Result:
     """Find a locally 1-minimal failing subset; unknown is never treated as pass."""
     if budget < 2:
         raise ValueError("budget must be >= 2")
+    if type(repeats) is not int or repeats < 1:
+        raise ValueError("repeats must be a positive integer")
     cache = {}
     trials = []
     def evaluate(candidate):
         key = tuple(candidate)
         if key in cache:
             return cache[key]
-        if len(trials) >= budget:
+        # Reserve a complete repeat group; a partial group cannot establish an outcome.
+        if budget - len(trials) < repeats:
             return Outcome.UNKNOWN
-        started = monotonic()
-        outcome, reason = probe(key)
-        duration = monotonic() - started
-        cache[key] = outcome
-        trials.append(Trial(key, outcome, reason, duration))
-        return outcome
+        outcomes = []
+        for _ in range(repeats):
+            started = monotonic()
+            outcome, reason = probe(key)
+            duration = monotonic() - started
+            trials.append(Trial(key, outcome, reason, duration))
+            outcomes.append(outcome)
+        aggregate = outcomes[0] if all(o == outcomes[0] for o in outcomes) else Outcome.UNKNOWN
+        cache[key] = aggregate
+        return aggregate
 
     if evaluate(()) != Outcome.PASS:
         return Result("BASELINE_NOT_PASSING", (), trials, False)
