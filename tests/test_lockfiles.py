@@ -176,6 +176,32 @@ class UvLockTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     self.parse_mutated(self.good_text.replace(old, new, 2 if old == "sha256:" else 1))
 
+    def test_virtual_root_metadata_names_agree(self):
+        original = read_snapshot(GOOD)
+        # Case-normalization and missing metadata remain supported.
+        normalized = self.good_text.replace('name = "certifi", specifier', 'name = "CERTIFI", specifier')
+        self.assertEqual(self.parse_mutated(normalized), original)
+        start = self.good_text.index('[package.metadata]')
+        end = self.good_text.index('[[package]]', start)
+        self.assertEqual(self.parse_mutated(self.good_text[:start] + self.good_text[end:]), original)
+        for replacement in ('name = "different", specifier', 'name = "IDNA", specifier'):
+            with self.subTest(replacement=replacement):
+                mutated = self.good_text.replace('name = "certifi", specifier', replacement)
+                with self.assertRaisesRegex(ValueError, 'virtual root metadata.requires-dist'):
+                    self.parse_mutated(mutated)
+        empty = self.good_text[:start] + '[package.metadata]\nrequires-dist = []\n\n' + self.good_text[end:]
+        with self.assertRaisesRegex(ValueError, 'does not match'):
+            self.parse_mutated(empty)
+
+    def test_nonroot_repeated_requirements_remain_supported(self):
+        # Synthetic metadata; not a claim that the real fixture certifi has these dependencies.
+        offset = self.good_text.index('[[package]]', self.good_text.index('[[package]]') + 1)
+        metadata = ('[package.metadata]\nrequires-dist = ['
+                    '{name = "idna", specifier = ">=3"}, '
+                    '{name = "IDNA", specifier = "<4"}]\n\n')
+        self.assertEqual(self.parse_mutated(self.good_text[:offset] + metadata + self.good_text[offset:]),
+                         read_snapshot(GOOD))
+
     def test_invalid_toml_fails_closed(self):
         with self.assertRaisesRegex(ValueError, "invalid uv TOML"):
             self.parse_mutated(self.good_text + "\n[broken")
