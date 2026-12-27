@@ -4,6 +4,7 @@
 
 [![Tests](https://github.com/DoneitP1/DepBisect/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DoneitP1/DepBisect/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![PyPI](https://img.shields.io/pypi/v/depbisect-cli)](https://pypi.org/project/depbisect-cli/)
 
 A grouped dependency update changes six packages. CI breaks, but testing each
 upgrade alone still passes. The culprit may be an interaction between packages.
@@ -33,6 +34,15 @@ were not required to reproduce this particular failure.
   native `uv.lock` subset.
 - **Evidence, not blame:** installation conflicts and timeouts are UNKNOWN,
   never counted as passing or as a demonstrated regression.
+
+## Install from PyPI
+
+```bash
+python -m pip install depbisect-cli
+depbisect --version
+```
+
+[PyPI package](https://pypi.org/project/depbisect-cli/) · [GitHub releases](https://github.com/DoneitP1/DepBisect/releases)
 
 ## Quick start: run the demo
 
