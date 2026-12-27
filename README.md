@@ -115,6 +115,25 @@ setup, installation, dependency checks and the test command. In `--json`,
 The total includes individual PASS, FAIL and UNKNOWN probes (not candidate-group outcomes). Cache hits and candidates
 skipped for lack of budget add no trials or time.
 
+### Check one snapshot first
+
+Use `validate` to check that a snapshot is supported before you start a bisect.
+It only parses the file: it runs no project code, creates no environment and
+doesn't use the network.
+
+```bash
+python -m depbisect validate good.txt
+python -m depbisect validate uv.lock --json
+```
+
+It reports the format and the number of pins. For a uv lock it also reports the
+root project, the supported Python range and how many packages are direct or
+transitive. A flat snapshot doesn't record these, so they are `null` in `--json`.
+The exit code is **0 for a valid snapshot and 2 for an invalid one or a usage
+error**. Select the parser with `--input-format flat` or `--input-format uv` if
+the file name doesn't match its content. The Python that runs `validate` doesn't
+have to satisfy the range in the lock; `bisect` and `probe` check that later.
+
 ### Check repeated trials for flaky tests
 
 Use `bisect --repeats N` (default 1) to run each unique candidate in N
