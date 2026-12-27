@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "depbisect"
+name = "depbisect-cli"
 version = "0.3.0"
 description = "Isolate dependency regressions with real test-driven delta debugging"
 readme = "README.md"
@@ -11,6 +11,10 @@ requires-python = ">=3.10"
 license = "MIT"
 license-files = ["LICENSE"]
 dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/DoneitP1/DepBisect"
+Issues = "https://github.com/DoneitP1/DepBisect/issues"
 
 [project.scripts]
 depbisect = "depbisect.__main__:main"
