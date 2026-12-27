@@ -1,0 +1,6 @@
+dbdemo-alpha==2.0
+dbdemo-beta==2.0
+dbdemo-gamma==2.0
+dbdemo-delta==2.0
+dbdemo-epsilon==2.0
+dbdemo-zeta==2.0

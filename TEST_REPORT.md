@@ -1,0 +1,30 @@
+# Verified local test report — v0.2.0
+
+Environment: Python 3.12.16, Linux x86-64; uv 0.13.15 generated the two real
+lockfile fixtures. All test probes installed from local wheels without network.
+
+- Unit and CLI regression suite: 16 tests, all passed.
+- Genuine uv fixture JSON diff: idna 3.10 to 3.11; certifi unchanged.
+- The three downloaded public PyPI wheels matched the SHA-256 hashes in the
+  fixtures in an independent validation. The tool itself does not enforce these
+  hashes during install.
+- Installed package wheel: console entrypoint `depbisect --version` returned
+  0.2.0; fixture JSON diff returned the expected idna change.
+- Real dependency demonstration: a Python 3.12 compatibility contract that
+  expects `InvalidCodepoint` on a newly classified Unicode character passed
+  with idna 3.10 and failed with 3.11. Isolated in two probes; verified
+  1-minimal. This is an illustrative contract, not a claim that idna is buggy.
+- Original synthetic demo preserved: six changes, alpha/beta interaction
+  isolated in eight probes, with five passes, three failures and zero unknowns.
+
+Representative output:
+
+```
+Status: FOUND | probes: 8 | verified 1-minimal: True
+Outcomes: PASS=5, FAIL=3, UNKNOWN=0
+  dbdemo-alpha: 1.0 -> 2.0
+  dbdemo-beta: 1.0 -> 2.0
+```
+
+GitHub CI workflow is included for future use; remote CI results are not claimed.
+Windows/macOS and newer uv lock revisions are not verified.
