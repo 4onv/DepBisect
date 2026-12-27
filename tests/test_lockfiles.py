@@ -119,5 +119,61 @@ class UvLockTests(unittest.TestCase):
         self.assertIn("not uv sync", report["reproducibility_note"])
 
 
+    def test_uv_distribution_name_validation_and_duplicates(self):
+        valid_wheel = (
+            'url = "https://files.pythonhosted.org/packages/ab/cd/demo_pkg-1.0-py3-none-any.whl", '
+            'hash = "sha256:' + "a" * 64 + '", size = 100'
+        )
+        valid_lock = f"""
+version = 1
+revision = 2
+requires-python = ">=3.11"
+
+[[package]]
+name = "root_app.1"
+version = "0.1.0"
+source = {{ virtual = "." }}
+dependencies = [{{ name = "Foo_bar.baz-2" }}]
+metadata = {{ requires-dist = [{{ name = "Foo_bar.baz-2", specifier = ">=1.0" }}] }}
+
+[[package]]
+name = "Foo_bar.baz-2"
+version = "1.0.0"
+source = {{ registry = "https://pypi.org/simple" }}
+wheels = [{{ {valid_wheel} }}]
+"""
+        snap = self.parse_mutated(valid_lock)
+        self.assertEqual(snap.root_project, "root-app-1")
+        self.assertEqual(snap.pins, {"foo-bar-baz-2": "1.0.0"})
+
+        # Invalid trailing separator in package name, root name, dependency name, and requires-dist name
+        for mutated in (
+            valid_lock.replace('name = "root_app.1"', 'name = "root-"'),
+            valid_lock.replace('name = "Foo_bar.baz-2"', 'name = "demo-"'),
+            valid_lock.replace('dependencies = [{ name = "Foo_bar.baz-2" }]', 'dependencies = [{ name = "dep." }]'),
+            valid_lock.replace('requires-dist = [{ name = "Foo_bar.baz-2"', 'requires-dist = [{ name = "req_"'),
+        ):
+            with self.assertRaises(ValueError):
+                self.parse_mutated(mutated)
+
+        # Duplicate normalized package names and duplicate normalized dependency names
+        dup_pkg = valid_lock + f"""
+[[package]]
+name = "foo-bar-baz-2"
+version = "2.0.0"
+source = {{ registry = "https://pypi.org/simple" }}
+wheels = [{{ {valid_wheel} }}]
+"""
+        with self.assertRaisesRegex(ValueError, "multiple entries"):
+            self.parse_mutated(dup_pkg)
+
+        dup_dep = valid_lock.replace(
+            'dependencies = [{ name = "Foo_bar.baz-2" }]',
+            'dependencies = [{ name = "Foo_bar.baz-2" }, { name = "foo-bar-baz-2" }]',
+        )
+        with self.assertRaisesRegex(ValueError, "duplicate dependencies"):
+            self.parse_mutated(dup_dep)
+
+
 if __name__ == "__main__":
     unittest.main()

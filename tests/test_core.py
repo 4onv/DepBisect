@@ -52,4 +52,18 @@ class Core(unittest.TestCase):
         r = isolate((),lambda c:(Outcome.PASS,""))
         self.assertEqual(r.status,"NO_CHANGES")
 
+    def test_distribution_name_boundaries_and_duplicates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp)/"pins"
+            p.write_text("a==1\nFoo_bar.baz-2==1.2\na--b==3\n")
+            self.assertEqual(read_pins(p), {"a": "1", "foo-bar-baz-2": "1.2", "a-b": "3"})
+            for invalid in ("demo-==1", "demo.==1", "demo_==1", "-demo==1", ".demo==1", "_demo==1", "a-.==1"):
+                p.write_text(invalid)
+                with self.assertRaises(ValueError, msg=invalid):
+                    read_pins(p)
+            for dup in ("foo_bar==1\nfoo-bar==2", "Foo.Bar==1\nfoo__bar==2"):
+                p.write_text(dup)
+                with self.assertRaises(ValueError, msg=dup):
+                    read_pins(p)
+
 if __name__=="__main__": unittest.main()
