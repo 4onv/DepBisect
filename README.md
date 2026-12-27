@@ -78,6 +78,13 @@ python -m depbisect diff good.txt bad.txt
 python -m depbisect bisect good.txt bad.txt --project ./my-test-project --wheelhouse ./trusted-wheels --execute --test python -- -m pytest -q
 ```
 
+For both `bisect` and `probe`, pip reads `--wheelhouse` from its original path.
+If that directory is inside `--project`, each temporary project copy skips
+just that subtree. Other directories with the same name are copied as usual.
+An external wheelhouse or one equal to the project root leaves the normal
+copy rules unchanged. Use a separate subdirectory to avoid copying wheels
+stored at the project root.
+
 Include pytest itself in your snapshots if needed. The tested command receives
 exit code semantics: **0 pass, 1 regression, anything else unknown**. Adapt
 test commands to that convention. Avoid commands that return 1 for setup
