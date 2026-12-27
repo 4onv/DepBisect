@@ -65,6 +65,30 @@ class Core(unittest.TestCase):
         r = isolate(self.changes,lambda c:(Outcome.FAIL if c else Outcome.PASS,""),budget=2)
         self.assertEqual(r.status,"PARTIAL")
         self.assertEqual(len(r.trials),2)
+    def test_invalid_api_budgets_rejected_before_probing(self):
+        def probe(changes):
+            self.fail("invalid budget must not execute any probes")
+
+        for budget in (float("nan"), float("inf"), float("-inf"), 2.5, 2.0,
+                       True, False, 1, 0, -2, "3", None):
+            with self.subTest(budget=budget):
+                with self.assertRaisesRegex(ValueError, "budget"):
+                    isolate(self.changes, probe, budget=budget)
+
+    def test_integer_budget_preserves_complete_repeat_groups(self):
+        for budget, repeats, expected_calls in ((2, 1, 2), (4, 2, 4), (5, 2, 4)):
+            with self.subTest(budget=budget, repeats=repeats):
+                calls = []
+
+                def probe(changes):
+                    calls.append(changes)
+                    return (Outcome.FAIL if changes else Outcome.PASS, "test")
+
+                result = isolate(self.changes, probe, budget=budget, repeats=repeats)
+                self.assertEqual(len(calls), expected_calls)
+                self.assertEqual(len(result.trials), expected_calls)
+                self.assertEqual(result.status, "PARTIAL")
+
     def test_unknown_probe_is_timed(self):
         with patch("depbisect.core.monotonic", side_effect=[10, 11.25]):
             result = isolate(self.changes, lambda c: (Outcome.UNKNOWN, "test command timed out"))
