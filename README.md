@@ -180,6 +180,13 @@ portable deterministic smoke test.
 - BASELINE_NOT_PASSING / REGRESSION_NOT_REPRODUCED / NO_CHANGES: the boundary
   conditions for reliable isolation were not met.
 
+For a PARTIAL result, the text report lists which single removals could not
+be verified. In JSON, `unknown_removals` names changes whose removal was
+probed and returned UNKNOWN. `budget_skipped_removals` names changes whose
+removal could not be tested within the budget. For example, `["a"]` means
+the check **without** the change to `a`. Both arrays refer only to the final
+candidate. Skipped checks never contribute to the trial count or outcome totals.
+
 Exit 0 means FOUND (or successful diff); exit 2 means other bisect statuses
 or usage error. Installation failures, dependency conflicts, subprocess
 timeouts and other test exit codes are UNKNOWN.
