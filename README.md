@@ -1,28 +1,67 @@
 # DepBisect
 
-**Find which dependency updates actually broke your tests.**
+**Find which Python dependency updates actually broke your tests.**
 
-A grouped dependency update changes six packages. The test breaks, but each
-upgrade passes on its own. Which combination caused the regression?
+[![Tests](https://github.com/DoneitP1/DepBisect/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/DoneitP1/DepBisect/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-DepBisect compares two pinned dependency snapshots, installs candidate subsets
-in fresh virtual environments, and uses your real test command as the oracle.
-It searches for a failing subset, including interactions, rather than guessing
-from package release notes.
+A grouped dependency update changes six packages. CI breaks, but testing each
+upgrade alone still passes. The culprit may be an interaction between packages.
 
-## Quick start (offline demo)
+DepBisect is an open-source Python CLI for dependency regression debugging.
+It compares pinned dependency snapshots, creates an isolated virtual
+environment per candidate, runs your own test command, and uses delta debugging
+to find a locally minimal failing combination.
 
-Python 3.10+ with pip/venv is required for flat snapshots. Native uv.lock parsing
-requires Python 3.11+. DepBisect itself has no external runtime dependencies.
+### See it work
+
+Actual output from the included offline demo:
+
+```text
+Status: FOUND | probes: 8 | verified 1-minimal: True
+Outcomes: PASS=5, FAIL=3, UNKNOWN=0
+  dbdemo-alpha: 1.0 -> 2.0
+  dbdemo-beta: 1.0 -> 2.0
+```
+
+Six package upgrades went in; two interacting upgrades came out. The other four
+were not required to reproduce this particular failure.
+
+- **Test-driven:** works with pytest or any command using the documented exit codes.
+- **Repeatable:** fresh venvs, a trusted offline wheelhouse and JSON probe reports.
+- **Lockfile-aware:** exact `name==version` pins and a deliberately restricted
+  native `uv.lock` subset.
+- **Evidence, not blame:** installation conflicts and timeouts are UNKNOWN,
+  never counted as passing or as a demonstrated regression.
+
+## Quick start: run the demo
+
+Requires Python 3.10+ with pip/venv (Python 3.11+ for uv lockfiles).
+Clone once; the demo then builds tiny local wheels without downloading packages.
 
 ```bash
+git clone https://github.com/DoneitP1/DepBisect.git
+cd DepBisect
 python demo/make_wheels.py
 python -m depbisect diff demo/good.txt demo/bad.txt
 python -m depbisect bisect demo/good.txt demo/bad.txt --project demo/project --wheelhouse demo/wheelhouse --execute --test python test_regression.py
 ```
 
-The demo creates six tiny packages with two versions each. Only alpha and
-beta together cause a failing test. The other four can be excluded.
+For the installed CLI, run `python -m pip install .` from this repository,
+then use `depbisect` instead of `python -m depbisect`.
+
+[See local test results](TEST_REPORT.md) · [See GitHub CI](https://github.com/DoneitP1/DepBisect/actions) · [Native uv.lock support](#native-uvlock-support-v02)
+
+## When to use DepBisect
+
+- A grouped Dependabot or Renovate update breaks a test suite, and several
+  dependency versions changed together.
+- Your application passes with an older lockfile and fails with a newer one.
+- You need a small, reproducible candidate set before reporting an upstream bug.
+
+Unlike `git bisect`, which usually searches project commits, DepBisect varies
+the package versions while keeping a selected copy of your project fixed.
+It is not a dependency resolver, vulnerability scanner or security sandbox.
 
 ## Real project
 
