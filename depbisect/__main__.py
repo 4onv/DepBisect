@@ -1,6 +1,5 @@
 import argparse
 from dataclasses import asdict
-import hashlib
 import json
 import math
 from pathlib import Path
@@ -8,7 +7,7 @@ import sys
 from collections import Counter
 from . import __version__
 from .core import apply, diff, isolate, Outcome
-from .lockfiles import read_snapshot, validate_pair
+from .lockfiles import read_snapshot_with_hash, validate_pair
 from .runner import Runner
 
 def _next_step(status):
@@ -66,8 +65,8 @@ def main(argv=None):
         argv = argv[:split]
     args = parser.parse_args(argv)
     try:
-        good_snapshot = read_snapshot(args.good)
-        bad_snapshot = read_snapshot(args.bad)
+        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good)
+        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad)
         validate_pair(good_snapshot, bad_snapshot, executing=args.mode == "bisect")
         good, bad = good_snapshot.pins, bad_snapshot.pins
         changes = diff(good, bad)
@@ -102,8 +101,8 @@ def main(argv=None):
         result = isolate(changes, probe, args.budget)
         report = asdict(result)
         report["inputs"] = {
-            "good_sha256": hashlib.sha256(args.good.read_bytes()).hexdigest(),
-            "bad_sha256": hashlib.sha256(args.bad.read_bytes()).hexdigest(),
+            "good_sha256": good_sha256,
+            "bad_sha256": bad_sha256,
             "good_snapshot": good_snapshot.metadata(),
             "bad_snapshot": bad_snapshot.metadata(),
         }
