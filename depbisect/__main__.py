@@ -8,7 +8,7 @@ import sys
 from collections import Counter
 from . import __version__
 from .core import apply, diff, isolate, Outcome
-from .lockfiles import read_snapshot_with_hash, validate_pair
+from .lockfiles import INPUT_FORMATS, read_snapshot_with_hash, validate_pair
 from .runner import Runner
 
 def _next_step(result):
@@ -52,6 +52,8 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("good", type=Path, help="known-good flat pins or .lock (uv) snapshot")
         p.add_argument("bad", type=Path, help="known-bad flat pins or .lock (uv) snapshot")
+        p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
+                       help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
         p.add_argument("--json", action="store_true")
         if name == "bisect":
             p.add_argument("--project", type=Path, required=True)
@@ -73,8 +75,8 @@ def main(argv=None):
         argv = argv[:split]
     args = parser.parse_args(argv)
     try:
-        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good)
-        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad)
+        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
+        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
         validate_pair(good_snapshot, bad_snapshot, executing=args.mode == "bisect")
         good, bad = good_snapshot.pins, bad_snapshot.pins
         changes = diff(good, bad)
