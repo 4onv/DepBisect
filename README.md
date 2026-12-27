@@ -132,6 +132,20 @@ python -m depbisect diff tests/fixtures/good.uv.lock tests/fixtures/bad.uv.lock
 python -m depbisect bisect old.uv.lock new.uv.lock --project ./my-test-project --wheelhouse ./trusted-wheels --execute --test python -- -m pytest -q
 ```
 
+Use `diff --detailed` to see which changes affect the project's own dependencies.
+
+```bash
+python -m depbisect diff old.uv.lock new.uv.lock --detailed --json
+```
+
+A dependency listed by the virtual root is `direct`, even if another package
+also depends on it. Other reachable packages are `transitive`. A missing pin
+is `absent`. With two uv locks, the detailed diff also shows changes of role
+at the same version, for example `helper: 2 -> 2 [transitive -> direct]`.
+Flat pins have an `unknown` role, so a comparison involving a flat file only
+reports pin changes. Detailed JSON adds `before_role` and `after_role` to
+each change. Without `--detailed`, the output stays the same.
+
 The parser accepts uv lock version 1, revisions 0–5, for a **single virtual root
 project** using the public PyPI registry. It requires a complete reachable
 dependency graph, one exact version per package, universal Python wheels
