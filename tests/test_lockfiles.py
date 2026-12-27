@@ -101,10 +101,12 @@ class UvLockTests(unittest.TestCase):
         def probe(changes):
             return (Outcome.UNKNOWN if changes else Outcome.PASS, "missing wheel" if changes else "test exit 0")
         output = io.StringIO()
-        with patch("depbisect.__main__.Runner", return_value=probe), contextlib.redirect_stdout(output):
+        with tempfile.TemporaryDirectory() as wheelhouse, patch(
+            "depbisect.__main__.Runner", return_value=probe
+        ), contextlib.redirect_stdout(output):
             code = main([
                 "bisect", str(GOOD), str(BAD), "--project", str(ROOT / "demo/project"),
-                "--wheelhouse", str(ROOT / "demo/wheelhouse"), "--execute", "--test", "python", "test_regression.py", "--json"
+                "--wheelhouse", wheelhouse, "--execute", "--test", "python", "test_regression.py", "--json"
             ])
         self.assertEqual(code, 2)
         report = json.loads(output.getvalue())

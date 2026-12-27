@@ -26,5 +26,9 @@ Outcomes: PASS=5, FAIL=3, UNKNOWN=0
   dbdemo-beta: 1.0 -> 2.0
 ```
 
-GitHub CI workflow is included for future use; remote CI results are not claimed.
+The first GitHub CI run identified a clean-checkout test fixture problem: the
+mocked runner expected the generated demo wheel directory before CI generated it.
+The test now creates its own temporary wheelhouse, and CI matrix failures no longer
+cancel sibling jobs. The updated clean-source test suite passes locally. Remote CI
+results for the correction are not yet claimed.
 Windows/macOS and newer uv lock revisions are not verified.
