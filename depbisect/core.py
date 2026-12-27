@@ -72,6 +72,12 @@ class Result:
     one_minimal: bool
     unknown_removals: tuple[str, ...] = ()
     budget_skipped_removals: tuple[str, ...] = ()
+    boundary_evidence: str | None = None
+
+def _boundary_evidence(cache: dict, key: tuple[Change, ...]) -> str:
+    if key not in cache:
+        return "NOT_ATTEMPTED"
+    return f"OBSERVED_{cache[key].value}"
 
 def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, repeats: int = 1) -> Result:
     """Find a locally 1-minimal failing subset; unknown is never treated as pass."""
@@ -100,11 +106,23 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
         return aggregate
 
     if evaluate(()) != Outcome.PASS:
-        return Result("BASELINE_NOT_PASSING", (), trials, False)
+        return Result(
+            "BASELINE_NOT_PASSING",
+            (),
+            trials,
+            False,
+            boundary_evidence=_boundary_evidence(cache, ()),
+        )
     if not changes:
         return Result("NO_CHANGES", (), trials, False)
     if evaluate(changes) != Outcome.FAIL:
-        return Result("REGRESSION_NOT_REPRODUCED", (), trials, False)
+        return Result(
+            "REGRESSION_NOT_REPRODUCED",
+            (),
+            trials,
+            False,
+            boundary_evidence=_boundary_evidence(cache, tuple(changes)),
+        )
     current = changes
     granularity = 2
     while len(current) >= 2 and len(trials) < budget:

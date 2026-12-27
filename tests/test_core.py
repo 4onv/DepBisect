@@ -72,9 +72,44 @@ class Core(unittest.TestCase):
     def test_baseline(self):
         r = isolate(self.changes,lambda c:(Outcome.FAIL,""))
         self.assertEqual(r.status,"BASELINE_NOT_PASSING")
+        self.assertEqual(r.boundary_evidence,"OBSERVED_FAIL")
+    def test_baseline_zero_probe_budget_lt_repeats(self):
+        calls = 0
+        def probe(c):
+            nonlocal calls
+            calls += 1
+            return (Outcome.PASS, "ok")
+        r = isolate(self.changes, probe, budget=2, repeats=3)
+        self.assertEqual(r.status, "BASELINE_NOT_PASSING")
+        self.assertEqual(r.boundary_evidence, "NOT_ATTEMPTED")
+        self.assertEqual(r.trials, [])
+        self.assertEqual(calls, 0)
+    def test_baseline_observed_unknown_and_mixed_repeats(self):
+        r = isolate(self.changes, lambda c: (Outcome.UNKNOWN, "timeout"))
+        self.assertEqual(r.status, "BASELINE_NOT_PASSING")
+        self.assertEqual(r.boundary_evidence, "OBSERVED_UNKNOWN")
+        outcomes = iter([(Outcome.PASS, "ok"), (Outcome.FAIL, "flaky")])
+        r_mixed = isolate(self.changes, lambda c: next(outcomes), budget=4, repeats=2)
+        self.assertEqual(r_mixed.status, "BASELINE_NOT_PASSING")
+        self.assertEqual(r_mixed.boundary_evidence, "OBSERVED_UNKNOWN")
+        self.assertEqual(len(r_mixed.trials), 2)
     def test_not_reproduced(self):
         r = isolate(self.changes,lambda c:(Outcome.PASS,""))
         self.assertEqual(r.status,"REGRESSION_NOT_REPRODUCED")
+        self.assertEqual(r.boundary_evidence,"OBSERVED_PASS")
+    def test_regression_not_attempted_and_mixed_repeats(self):
+        r_skip = isolate(self.changes, lambda c: (Outcome.PASS, "ok"), budget=2, repeats=2)
+        self.assertEqual(r_skip.status, "REGRESSION_NOT_REPRODUCED")
+        self.assertEqual(r_skip.boundary_evidence, "NOT_ATTEMPTED")
+        self.assertEqual(len(r_skip.trials), 2)
+        seq = iter([
+            (Outcome.PASS, "ok"), (Outcome.PASS, "ok"),
+            (Outcome.FAIL, "bad"), (Outcome.PASS, "flaky"),
+        ])
+        r_mixed = isolate(self.changes, lambda c: next(seq), budget=4, repeats=2)
+        self.assertEqual(r_mixed.status, "REGRESSION_NOT_REPRODUCED")
+        self.assertEqual(r_mixed.boundary_evidence, "OBSERVED_UNKNOWN")
+        self.assertEqual(len(r_mixed.trials), 4)
     def test_empty(self):
         r = isolate((),lambda c:(Outcome.PASS,""))
         self.assertEqual(r.status,"NO_CHANGES")

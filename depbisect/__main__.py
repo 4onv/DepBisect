@@ -21,6 +21,11 @@ def _next_step(result):
             steps.append("Check the UNKNOWN trial reasons before rerunning.")
         return " ".join(steps)
 
+    if result.status == "BASELINE_NOT_PASSING" and result.boundary_evidence == "NOT_ATTEMPTED":
+        return "Baseline was not attempted because the probe budget is smaller than --repeats; increase --budget or lower --repeats."
+    if result.status == "REGRESSION_NOT_REPRODUCED" and result.boundary_evidence == "NOT_ATTEMPTED":
+        return "Bad snapshot was not attempted because remaining probe budget is smaller than --repeats; increase --budget or lower --repeats."
+
     return {
         "FOUND": "Confirm the candidate change set in the original project, then pin or report the affected versions.",
         "BASELINE_NOT_PASSING": "Verify the known-good snapshot, wheel availability and test command before bisecting.",
@@ -255,6 +260,8 @@ def main(argv=None):
         else:
             print(f"Status: {result.status} | probes: {len(result.trials)} | verified 1-minimal: {result.one_minimal}"
                   f" | probe time: {report['summary']['total_probe_seconds']:.2f}s")
+            if result.boundary_evidence:
+                print(f"Boundary evidence: {result.boundary_evidence}")
             print(
                 "Outcomes: " + ", ".join(f"{outcome}={count}" for outcome, count in report["summary"]["outcomes"].items())
             )
