@@ -1,5 +1,16 @@
 # Release notes
 
+## 0.5.0
+
+- Add opt-in `bisect --repeats N` for candidate stability checks (#2).
+  Preserve individual observations, aggregate unanimous outcomes, classify
+  mixed outcomes as UNKNOWN, and enforce the execution budget.
+- Validate declared virtual-root `metadata.requires-dist` names against
+  dependency edges (#14), without rejecting repeated non-root constraints.
+  Thanks to [namanraii](https://github.com/DoneitP1/DepBisect/pull/22)
+  for the earlier investigation and proposed implementation.
+- Keep the `depbisect-cli` distribution and `depbisect` command.
+
 ## 0.3.0
 
 DepBisect isolates dependency regressions using fresh virtual environments
