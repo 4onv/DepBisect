@@ -1,5 +1,6 @@
 import argparse
 from dataclasses import asdict
+import hashlib
 import json
 import math
 import platform
@@ -237,13 +238,15 @@ def main(argv=None):
                 pins = apply(good, result.changes)
                 # Exclusive creation also protects against a target created
                 # while probes were running, including a dangling symlink.
-                with args.write_candidate.open("x", encoding="utf-8", newline="\n") as stream:
-                    stream.write("".join(f"{name}=={version}\n" for name, version in sorted(pins.items())))
+                snapshot_bytes = "".join(f"{name}=={version}\n" for name, version in sorted(pins.items())).encode("utf-8")
+                with args.write_candidate.open("xb") as stream:
+                    stream.write(snapshot_bytes)
                 report["candidate_export"] = {
                     "status": "WRITTEN",
                     "package_count": len(pins),
                     "one_minimal": result.one_minimal,
                     "format": "flat-pins",
+                    "snapshot_sha256": hashlib.sha256(snapshot_bytes).hexdigest(),
                 }
             else:
                 report["candidate_export"] = {
@@ -277,6 +280,7 @@ def main(argv=None):
                 if export["status"] == "WRITTEN":
                     print(f"Candidate snapshot: {args.write_candidate} ({export['package_count']} pins; "
                           f"verified 1-minimal: {export['one_minimal']})")
+                    print(f"Candidate snapshot SHA-256: {export['snapshot_sha256']}")
                 else:
                     print(f"Candidate snapshot not written: {export['reason']}")
             if "reproducibility_note" in report:

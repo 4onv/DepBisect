@@ -153,7 +153,12 @@ unverified (the command still exits 2). If the boundary conditions fail, no
 file is created. Existing files are never overwritten; choose a new path in
 an existing directory. When used with `--json`, the report adds a
 `candidate_export` object describing whether the export was written and its
-minimality status. An exported uv candidate is a flat pin projection, not a
+minimality status. Successful exports also include `candidate_export.snapshot_sha256`
+(and display the SHA-256 in the text output). This hashes the exact UTF-8 bytes
+written, with LF line endings, including empty snapshots. It matches
+`inputs.snapshot_sha256` when the unchanged file is replayed using `probe --json`.
+No hash is reported for an export that did not write a file.
+An exported uv candidate is a flat pin projection, not a
 hash-verified uv.lock. Reproduce it using the same trusted wheelhouse and test
 environment.
 
