@@ -2,6 +2,7 @@ import argparse
 from dataclasses import asdict
 import json
 import math
+import platform
 from pathlib import Path
 import sys
 from collections import Counter
@@ -100,6 +101,15 @@ def main(argv=None):
         probe = _with_progress(runner, args.budget) if args.progress else runner
         result = isolate(changes, probe, args.budget)
         report = asdict(result)
+        if args.json:
+            report["runtime"] = {
+                "depbisect_version": __version__,
+                "python_version": platform.python_version(),
+                "python_implementation": platform.python_implementation(),
+                "os": platform.system(),
+                "architecture": platform.machine(),
+                "index_mode": "allow-index" if args.allow_index else "offline",
+            }
         report["inputs"] = {
             "good_sha256": good_sha256,
             "bad_sha256": bad_sha256,

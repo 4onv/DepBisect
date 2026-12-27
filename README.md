@@ -206,3 +206,11 @@ python -m unittest discover -s tests -v
 
 Next steps include environment-aware lock resolution, stronger artifact hash
 verification, repeat/flakiness detection, resumable caches and container execution.
+
+### Runtime context in bisect reports
+
+`bisect --json` includes a `runtime` object alongside `inputs`. Compare
+`depbisect_version`, `python_version`, `python_implementation`, `os` and
+`architecture` when identical snapshots give different results. The
+`index_mode` field is `offline` by default or `allow-index` when explicitly
+enabled. It describes permission to use the index, not whether a download occurred.
