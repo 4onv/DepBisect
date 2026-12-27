@@ -239,6 +239,22 @@ wheelhouse containing the expected artifacts. The lock parser never downloads
 or executes its URLs. An installer error or incompatible combination is UNKNOWN,
 not evidence that a package caused a regression.
 
+### Trace a dependency back to the project
+
+Run `explain` on a supported uv lock (Python 3.11+). It reads the lock locally
+without resolving, installing or running any dependency.
+
+```console
+$ python -m depbisect explain tests/fixtures/good.uv.lock idna
+depbisect-lock-example -> idna
+```
+
+For each parent that depends on the package, `explain` shows one shortest
+path from the project through that parent. Ties use alphabetical order by
+normalized name. Paths never repeat a package, even in cycles. A direct
+dependency can also appear through other parents. The command exits with
+code 0 on success and 2 for an absent dependency or invalid lock.
+
 ### Reproduce a real-package behavior change
 
 The checked-in fixtures are uv 0.13.15 lockfiles generated from public PyPI
