@@ -90,6 +90,11 @@ PASS/FAIL/UNKNOWN totals, grouped unknown reasons and an actionable next step. S
 `--budget` for maximum candidate count (default 64) and `--timeout` per
 subprocess (default 120 seconds).
 
+Add `--progress` to `bisect` to see each probe start and finish on stderr.
+Each line shows the probe number, budget and candidate size. The completion
+line includes the outcome and reason. Cache hits stay silent, and `--json`
+still writes a single report to stdout.
+
 ## Export a failing candidate (v0.3)
 
 Save the exact candidate package pins for reproducing the failure outside the

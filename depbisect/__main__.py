@@ -20,6 +20,22 @@ def _next_step(status):
     }[status]
 
 
+def _with_progress(probe, budget):
+    # isolate calls the probe only for cache misses within budget.
+    count = 0
+
+    def run(changes):
+        nonlocal count
+        count += 1
+        label = f"Probe {count}/{budget} (changes={len(changes)})"
+        print(f"{label} started", file=sys.stderr, flush=True)
+        outcome, reason = probe(changes)
+        print(f"{label} {outcome.value}: {reason}", file=sys.stderr, flush=True)
+        return outcome, reason
+
+    return run
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Isolate dependency regressions with reproducible tests.")
     parser.add_argument("--version", action="version", version=f"DepBisect {__version__}")
@@ -37,6 +53,7 @@ def main(argv=None):
             p.add_argument("--write-candidate", type=Path, metavar="FILE",
                            help="export observed failing pins to a new flat snapshot (FOUND or PARTIAL)")
             p.add_argument("--budget", type=int, default=64)
+            p.add_argument("--progress", action="store_true", help="show live probe progress on stderr")
             p.add_argument("--timeout", type=float, default=120)
             p.add_argument("--test", nargs="+", required=True,
                            help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
@@ -80,7 +97,8 @@ def main(argv=None):
                 parser.error("--write-candidate parent directory must exist")
         runner = Runner(good, args.project, args.wheelhouse, args.test + extra,
                         args.timeout, args.allow_index)
-        result = isolate(changes, runner, args.budget)
+        probe = _with_progress(runner, args.budget) if args.progress else runner
+        result = isolate(changes, probe, args.budget)
         report = asdict(result)
         report["inputs"] = {
             "good_sha256": hashlib.sha256(args.good.read_bytes()).hexdigest(),
