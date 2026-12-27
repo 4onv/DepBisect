@@ -28,6 +28,7 @@ class Runner:
 
     def __call__(self, changes):
         pins = apply(self.good, changes)
+        phase = "environment setup"
         try:
             with tempfile.TemporaryDirectory(prefix="depbisect-") as root:
                 root = pathlib.Path(root)
@@ -60,12 +61,15 @@ class Runner:
                         install += ["--no-index"]
                     if self.wheelhouse:
                         install += ["--find-links", str(self.wheelhouse)]
+                    phase = "package installation"
                     if run(install):
                         return Outcome.UNKNOWN, "package installation failed"
+                phase = "dependency check"
                 if run([str(python), "-m", "pip", "check"]):
                     return Outcome.UNKNOWN, "dependency constraints are inconsistent"
                 command = [str(python) if self.command[0] in ("python", "python3") else self.command[0],
                            *self.command[1:]]
+                phase = "test command"
                 code = run(command)
                 if code == 0:
                     return Outcome.PASS, "test exit 0"
@@ -73,6 +77,6 @@ class Runner:
                     return Outcome.FAIL, "test exit 1"
                 return Outcome.UNKNOWN, f"test exit {code} (expected 0 or 1)"
         except subprocess.TimeoutExpired:
-            return Outcome.UNKNOWN, "command timed out"
+            return Outcome.UNKNOWN, f"{phase} timed out"
         except (OSError, subprocess.SubprocessError) as exc:
             return Outcome.UNKNOWN, type(exc).__name__
