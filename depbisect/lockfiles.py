@@ -1,5 +1,6 @@
 """Read a deliberately small, fail-closed subset of uv's universal lockfile."""
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 import re
 import sys
@@ -38,17 +39,24 @@ class Snapshot:
 
 def read_snapshot(path: Path) -> Snapshot:
     """Detect a uv lock by .lock suffix; anything else is a flat pin file."""
-    if path.suffix.lower() != ".lock":
-        return Snapshot(read_pins(path), "flat")
-    if tomllib is None:
+    return read_snapshot_with_hash(path)[0]
+
+
+def read_snapshot_with_hash(path: Path) -> tuple[Snapshot, str]:
+    """Parse and hash the same bytes, even if the file changes during a probe."""
+    is_uv = path.suffix.lower() == ".lock"
+    if is_uv and tomllib is None:
         raise ValueError("uv.lock parsing requires Python 3.11+; flat pins work on 3.10")
+    data = path.read_bytes()
+    digest = hashlib.sha256(data).hexdigest()
+    if not is_uv:
+        return Snapshot(read_pins(path, data=data), "flat"), digest
     try:
-        with path.open("rb") as stream:
-            value = tomllib.load(stream)
+        value = tomllib.loads(data.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         # Avoid leaking arbitrary potentially private TOML content in diagnostics.
         raise ValueError(f"{path.name}: invalid uv TOML") from exc
-    return _parse_uv(value, path.name)
+    return _parse_uv(value, path.name), digest
 
 
 def _parse_uv(data: dict, filename: str) -> Snapshot:

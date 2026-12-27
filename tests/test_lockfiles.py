@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 from pathlib import Path
@@ -17,6 +18,40 @@ FIXTURES = Path(__file__).parent / "fixtures"
 GOOD = FIXTURES / "good.uv.lock"
 BAD = FIXTURES / "bad.uv.lock"
 ROOT = Path(__file__).resolve().parents[1]
+
+
+class SnapshotProvenance(unittest.TestCase):
+    def check_report(self, good_bytes, bad_bytes, suffix):
+        with tempfile.TemporaryDirectory() as directory:
+            good = Path(directory) / ("good" + suffix)
+            bad = Path(directory) / ("bad" + suffix)
+            good.write_bytes(good_bytes)
+            bad.write_bytes(bad_bytes)
+
+            def probe(changes):
+                if not changes:
+                    good.write_bytes(b"replacement==1\n")
+                    bad.write_bytes(b"replacement==2\n")
+                    return Outcome.PASS, "baseline"
+                return Outcome.FAIL, "regression"
+
+            args = ["bisect", str(good), str(bad), "--project", directory, "--wheelhouse", directory]
+            output = io.StringIO()
+            with patch("depbisect.__main__.Runner", return_value=probe), contextlib.redirect_stdout(output):
+                code = main([*args, "--execute", "--json", "--test", "python"])
+        self.assertEqual(code, 0)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["changes"], [{"name": "idna", "before": "3.10", "after": "3.11"}])
+        self.assertEqual(report["summary"]["probes"], 2)
+        self.assertEqual(report["inputs"]["good_sha256"], hashlib.sha256(good_bytes).hexdigest())
+        self.assertEqual(report["inputs"]["bad_sha256"], hashlib.sha256(bad_bytes).hexdigest())
+
+    def test_flat_report_uses_original_bytes(self):
+        self.check_report(b"\xef\xbb\xbfidna==3.10\r\n", b"idna==3.11\n", ".txt")
+
+    @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
+    def test_uv_report_uses_original_bytes(self):
+        self.check_report(GOOD.read_bytes(), BAD.read_bytes(), ".lock")
 
 
 class MissingToml(unittest.TestCase):

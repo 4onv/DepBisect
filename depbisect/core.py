@@ -11,10 +11,12 @@ PIN = re.compile(r"^([A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)==([A-Za-z0-9][A
 def canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
-def read_pins(path: Path) -> dict[str, str]:
+def read_pins(path: Path, *, data: bytes | None = None) -> dict[str, str]:
     """Read explicit, platform-specific, flat name==version snapshots."""
+    if data is None:
+        data = path.read_bytes()
     result = {}
-    for number, raw in enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1):
+    for number, raw in enumerate(data.decode("utf-8-sig").splitlines(), 1):
         line = raw.split("#", 1)[0].strip()
         if not line:
             continue
