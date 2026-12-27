@@ -26,17 +26,24 @@ class ProgressTests(unittest.TestCase):
                     return Outcome.FAIL, "test exit 1"
                 return Outcome.PASS, "test exit 0"
 
-            with patch("depbisect.__main__.Runner", return_value=probe), \
+            # Leave gaps between probes so the total excludes time spent searching.
+            ticks = [1, 1.25, 2, 2.5, 3, 3.75, 4, 5]
+            with patch("depbisect.core.monotonic", side_effect=ticks) as clock, \
+                    patch("depbisect.__main__.Runner", return_value=probe), \
                     contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                 main(["bisect", str(good), str(bad), "--project", directory,
                       "--wheelhouse", directory, "--execute", "--json", *options,
                       "--test", "python", "private_test.py"])
+            self.assertEqual(clock.call_count, 2 * len(starts))
+            self.assertNotIn("private_test.py", stdout.getvalue())
             return json.loads(stdout.getvalue()), stderr.getvalue().splitlines(), starts
 
     def test_cached_minimality_checks_are_silent(self):
         report, lines, starts = self.run_bisect("--progress", "--budget", "8")
         self.assertEqual(report["status"], "FOUND")
         self.assertEqual(report["summary"]["probes"], 4)
+        self.assertEqual([t["duration_seconds"] for t in report["trials"]], [0.25, 0.5, 0.75, 1.0])
+        self.assertEqual(report["summary"]["total_probe_seconds"], 2.5)
         self.assertEqual(len(starts), 4)
         expected = []
         for i, size in enumerate((0, 2, 1, 1), 1):
@@ -50,6 +57,8 @@ class ProgressTests(unittest.TestCase):
     def test_budget_does_not_emit_phantom_probes(self):
         report, lines, starts = self.run_bisect("--progress", "--budget", "2")
         self.assertEqual(report["status"], "PARTIAL")
+        self.assertEqual(report["summary"]["total_probe_seconds"], 0.75)
+        self.assertEqual(len(report["trials"]), 2)
         self.assertEqual(len(starts), 2)
         self.assertEqual(len(lines), 4)
         self.assertEqual(lines[-1], "Probe 2/2 (changes=2) FAIL: test exit 1")
