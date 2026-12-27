@@ -3,6 +3,7 @@ from dataclasses import dataclass
 from enum import Enum
 import re
 from pathlib import Path
+from time import monotonic
 from typing import Callable
 
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)==([A-Za-z0-9][A-Za-z0-9.+!_-]*)$")
@@ -58,6 +59,7 @@ class Trial:
     changes: tuple[Change, ...]
     outcome: Outcome
     reason: str
+    duration_seconds: float
 
 @dataclass
 class Result:
@@ -78,9 +80,11 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64) -> R
             return cache[key]
         if len(trials) >= budget:
             return Outcome.UNKNOWN
+        started = monotonic()
         outcome, reason = probe(key)
+        duration = monotonic() - started
         cache[key] = outcome
-        trials.append(Trial(key, outcome, reason))
+        trials.append(Trial(key, outcome, reason, duration))
         return outcome
 
     if evaluate(()) != Outcome.PASS:

@@ -112,6 +112,7 @@ def main(argv=None):
             "candidate_changes": len(changes),
             "budget": args.budget,
             "probes": len(result.trials),
+            "total_probe_seconds": math.fsum(t.duration_seconds for t in result.trials),
             "outcomes": {outcome: counts[outcome] for outcome in ("PASS", "FAIL", "UNKNOWN")},
             "unknown_reasons": dict(Counter(
                 trial.reason for trial in result.trials if trial.outcome.value == "UNKNOWN"
@@ -149,14 +150,16 @@ def main(argv=None):
         if args.json:
             print(json.dumps(report, indent=2))
         else:
-            print(f"Status: {result.status} | probes: {len(result.trials)} | verified 1-minimal: {result.one_minimal}")
+            print(f"Status: {result.status} | probes: {len(result.trials)} | verified 1-minimal: {result.one_minimal}"
+                  f" | probe time: {report['summary']['total_probe_seconds']:.2f}s")
             print(
                 "Outcomes: " + ", ".join(f"{outcome}={count}" for outcome, count in report["summary"]["outcomes"].items())
             )
             for change in result.changes:
                 print(f"  {change}")
             for trial in result.trials:
-                print(f"  {trial.outcome.value:7} [{', '.join(c.name for c in trial.changes) or 'baseline'}] {trial.reason}")
+                print(f"  {trial.outcome.value:7} [{', '.join(c.name for c in trial.changes) or 'baseline'}] "
+                      f"{trial.reason} ({trial.duration_seconds:.2f}s)")
             print(f"Next: {report['next_step']}")
             if "candidate_export" in report:
                 export = report["candidate_export"]

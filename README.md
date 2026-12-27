@@ -90,6 +90,12 @@ PASS/FAIL/UNKNOWN totals, grouped unknown reasons and an actionable next step. S
 `--budget` for maximum candidate count (default 64) and `--timeout` per
 subprocess (default 120 seconds).
 
+Each trial records the elapsed time for one fresh probe, including environment
+setup, installation, dependency checks and the test command. In `--json`,
+`trials[].duration_seconds` and `summary.total_probe_seconds` are numeric seconds.
+The total includes PASS, FAIL and UNKNOWN probes. Cache hits and candidates
+skipped for lack of budget add no trials or time.
+
 Add `--progress` to `bisect` to see each probe start and finish on stderr.
 Each line shows the probe number, budget and candidate size. The completion
 line includes the outcome and reason. Cache hits stay silent, and `--json`
