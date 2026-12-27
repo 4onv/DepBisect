@@ -122,6 +122,26 @@ minimality status. An exported uv candidate is a flat pin projection, not a
 hash-verified uv.lock. Reproduce it using the same trusted wheelhouse and test
 environment.
 
+### Replay one exact snapshot
+
+Use `probe` to recheck an exported candidate without running the reduction
+search again. It creates a single fresh environment using the same runner
+and package/dependency validation as `bisect`.
+
+```bash
+python -m depbisect probe failing.txt --project demo/project --wheelhouse demo/wheelhouse --execute --test python test_regression.py
+```
+
+With `--json`, the report includes the single outcome, reason, elapsed
+seconds, original snapshot SHA-256 and runtime context. The exit code
+is **0 for PASS, 1 for FAIL, or 2 for UNKNOWN or usage error**. A FAIL is one
+observed test failure, not evidence of 1-minimality or causation. Use
+`bisect` to isolate changes and verify minimality. The same supported flat and
+uv snapshot limits apply. For a flat snapshot named `.lock` or uv content
+with another suffix, select the parser using `--input-format flat` or
+`--input-format uv`, respectively. Installation is offline unless `--allow-index`
+is explicitly provided; the `--execute` opt-in remains required.
+
 ## Native uv.lock support (v0.2)
 
 For a supported uv lock, name it `uv.lock` or another filename ending in `.lock`.
