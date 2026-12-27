@@ -6,7 +6,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-from .core import DIST_NAME, PIN, Change, canonical, read_pins
+from .core import DIST_NAME, PIN, VERSION, Change, canonical, read_pins
 
 try:
     import tomllib
@@ -169,6 +169,8 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
         if not isinstance(name, str) or not isinstance(version, str) or not PIN.fullmatch(f"{name}=={version}"):
             reject("invalid exact package name/version")
         name = canonical(name)
+        if not VERSION.fullmatch(version):
+            reject(f"{name} is not locked to a valid PEP 440 version")
         if name in graph:
             reject(f"multiple entries for {name}")
         graph[name] = dependencies(package.get("dependencies", []), f"dependencies of {name}")

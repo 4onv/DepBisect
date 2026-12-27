@@ -44,6 +44,27 @@ class Core(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, ":2: expected an exact name==version pin"):
                 read_pins(p)
 
+    def test_pep440_versions_are_kept_as_written(self):
+        versions = ("2026.12", "1!2.0", "1.0a1", "1.0rc1", "1.0.post2", "1.0-1", "1.0.dev3",
+                    "1!1.0rc1.post2.dev3+cu121", "1.0+ubuntu.1", "1.0-Alpha.1", "v1.0")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "pins"
+            p.write_text("".join(f"pkg{i}=={version}\n" for i, version in enumerate(versions)))
+            self.assertEqual(read_pins(p), {f"pkg{i}": version for i, version in enumerate(versions)})
+
+    def test_malformed_versions_report_file_and_line(self):
+        versions = ("1!!2", "1!", "1..2", "1.", "latest", "1.0-x", "1.0+", "1.0+a..b",
+                    "1.0rc1rc2", "1.0.dev1.post1", "2004d")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "pins"
+            for version in versions:
+                with self.subTest(version=version):
+                    p.write_text(f"# comment\ngood==1.0\nFoo_bar=={version}  # pinned\n")
+                    with self.assertRaises(ValueError) as caught:
+                        read_pins(p)
+                    self.assertEqual(str(caught.exception),
+                                     f"{p}:3: foo-bar is not pinned to a valid PEP 440 version")
+
     def setUp(self):
         self.changes = tuple(Change(str(i),"1","2") for i in range(8))
     def test_interaction(self):
