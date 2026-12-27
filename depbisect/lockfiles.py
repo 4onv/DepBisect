@@ -196,6 +196,18 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
     return Snapshot(pins, "uv", root, normalized_range, lower, upper)
 
 
+def validate_snapshot(snapshot: Snapshot) -> None:
+    """Check that the running Python can execute a supported snapshot."""
+    if snapshot.format == "uv":
+        current = tuple(sys.version_info[:3])
+        if (
+            sys.version_info.releaselevel != "final"
+            or current < snapshot.lower_python
+            or (snapshot.upper_python is not None and current >= snapshot.upper_python)
+        ):
+            raise ValueError(f"running Python {sys.version.split()[0]} does not satisfy uv lock range {snapshot.requires_python}")
+
+
 def validate_pair(good: Snapshot, bad: Snapshot, *, executing: bool = False) -> None:
     """Do not bisect across a different root project or supported Python range."""
     if good.format == bad.format == "uv":
@@ -207,11 +219,4 @@ def validate_pair(good: Snapshot, bad: Snapshot, *, executing: bool = False) -> 
         if good.format != bad.format:
             raise ValueError("mixed snapshot formats are ambiguous for bisect; use two uv locks or two flat snapshots")
         for snapshot in (good, bad):
-            if snapshot.format == "uv":
-                current = tuple(sys.version_info[:3])
-                if (
-                    sys.version_info.releaselevel != "final"
-                    or current < snapshot.lower_python
-                    or (snapshot.upper_python is not None and current >= snapshot.upper_python)
-                ):
-                    raise ValueError(f"running Python {sys.version.split()[0]} does not satisfy uv lock range {snapshot.requires_python}")
+            validate_snapshot(snapshot)
