@@ -6,7 +6,7 @@ import re
 import sys
 from urllib.parse import urlsplit
 
-from .core import DIST_NAME, PIN, canonical, read_pins
+from .core import DIST_NAME, PIN, Change, canonical, read_pins
 
 try:
     import tomllib
@@ -21,6 +21,15 @@ INPUT_FORMATS = ("auto", "flat", "uv")
 
 
 @dataclass(frozen=True)
+class DetailedChange(Change):
+    before_role: str
+    after_role: str
+
+    def __str__(self):
+        return f"{super().__str__()} [{self.before_role} -> {self.after_role}]"
+
+
+@dataclass(frozen=True)
 class Snapshot:
     pins: dict[str, str]
     format: str
@@ -28,6 +37,25 @@ class Snapshot:
     requires_python: str | None = None
     lower_python: tuple[int, int, int] | None = None
     upper_python: tuple[int, int, int] | None = None
+    direct_dependencies: frozenset[str] | None = None
+
+    def role(self, name: str) -> str:
+        if name not in self.pins:
+            return "absent"
+        if self.direct_dependencies is None:
+            return "unknown"
+        return "direct" if name in self.direct_dependencies else "transitive"
+
+    def detailed_diff(self, other: "Snapshot") -> tuple[DetailedChange, ...]:
+        """Include role-only changes when both snapshots have a dependency graph."""
+        compare_roles = self.direct_dependencies is not None and other.direct_dependencies is not None
+        changes = []
+        for name in sorted(self.pins.keys() | other.pins.keys()):
+            before, after = self.pins.get(name), other.pins.get(name)
+            before_role, after_role = self.role(name), other.role(name)
+            if before != after or (compare_roles and before_role != after_role):
+                changes.append(DetailedChange(name, before, after, before_role, after_role))
+        return tuple(changes)
 
     def metadata(self) -> dict:
         return {
@@ -193,7 +221,7 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
             pending.extend(graph[name])
     if reachable != graph.keys():
         reject("lock contains packages outside the virtual root dependency closure")
-    return Snapshot(pins, "uv", root, normalized_range, lower, upper)
+    return Snapshot(pins, "uv", root, normalized_range, lower, upper, direct_dependencies=frozenset(graph[root]))
 
 
 def validate_snapshot(snapshot: Snapshot) -> None:

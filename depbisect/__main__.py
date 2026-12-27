@@ -117,6 +117,9 @@ def main(argv=None):
         p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                        help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
         p.add_argument("--json", action="store_true")
+        if name == "diff":
+            p.add_argument("--detailed", action="store_true",
+                           help="show dependency roles on each side (unknown for flat pins)")
         if name == "bisect":
             p.add_argument("--project", type=Path, required=True)
             p.add_argument("--wheelhouse", type=Path)
@@ -155,7 +158,10 @@ def main(argv=None):
         bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
         validate_pair(good_snapshot, bad_snapshot, executing=args.mode == "bisect")
         good, bad = good_snapshot.pins, bad_snapshot.pins
-        changes = diff(good, bad)
+        if args.mode == "diff" and args.detailed:
+            changes = good_snapshot.detailed_diff(bad_snapshot)
+        else:
+            changes = diff(good, bad)
         if args.mode == "diff":
             if extra:
                 parser.error("unexpected test arguments")
