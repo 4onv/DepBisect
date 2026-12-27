@@ -10,11 +10,16 @@ from .core import Outcome, apply
 EXCLUDED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".env",
             ".env.local", ".env.production", "node_modules", ".mypy_cache", ".tox",
             ".ssh", ".aws", ".npmrc", ".pypirc", "dist", "build"}
-def copy_project(source, destination):
+def copy_project(source, destination, *, wheelhouse=None):
     # No symlinks, no known private/build directories; copy only source selected by caller.
     def ignore(directory, names):
-        return [n for n in names if n in EXCLUDED or n.startswith(".env.") or
-                (pathlib.Path(directory) / n).is_symlink()]
+        parent = pathlib.Path(directory)
+        ignored = {n for n in names if n in EXCLUDED or n.startswith(".env.") or
+                   (parent / n).is_symlink()}
+        # Runner resolves both paths. Prune only this child, never another directory of the same name.
+        if wheelhouse is not None and parent == wheelhouse.parent:
+            ignored.add(wheelhouse.name)
+        return ignored
     shutil.copytree(source, destination, ignore=ignore)
 
 class Runner:
@@ -33,7 +38,7 @@ class Runner:
             with tempfile.TemporaryDirectory(prefix="depbisect-") as root:
                 root = pathlib.Path(root)
                 work = root / "project"
-                copy_project(self.project, work)
+                copy_project(self.project, work, wheelhouse=self.wheelhouse)
                 home = root / "home"
                 home.mkdir()
                 venv_dir = root / "venv"
