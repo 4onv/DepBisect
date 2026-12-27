@@ -70,6 +70,8 @@ class Result:
     changes: tuple[Change, ...]
     trials: list[Trial]
     one_minimal: bool
+    unknown_removals: tuple[str, ...] = ()
+    budget_skipped_removals: tuple[str, ...] = ()
 
 def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64) -> Result:
     """Find a locally 1-minimal failing subset; unknown is never treated as pass."""
@@ -117,15 +119,21 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64) -> R
     # Explicit 1-minimality check: no single removal can still fail.
     # Repeat when one can be removed; unknown/budget -> not verified minimal.
     while True:
-        outcomes = []
-        for i in range(len(current)):
+        unknown, skipped = [], []
+        for i, removed in enumerate(current):
             candidate = current[:i] + current[i+1:]
             outcome = evaluate(candidate)
             if outcome == Outcome.FAIL:
                 current = candidate
                 break
-            outcomes.append(outcome)
+            if outcome == Outcome.UNKNOWN:
+                # Only real probes populate the cache, including UNKNOWN results.
+                if candidate in cache:
+                    unknown.append(removed.name)
+                else:
+                    skipped.append(removed.name)
         else:
-            verified = all(o == Outcome.PASS for o in outcomes)
-            return Result("FOUND" if verified else "PARTIAL", current, trials, verified)
+            verified = not unknown and not skipped
+            return Result("FOUND" if verified else "PARTIAL", current, trials, verified,
+                          tuple(unknown), tuple(skipped))
 

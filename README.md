@@ -132,6 +132,22 @@ python -m depbisect diff tests/fixtures/good.uv.lock tests/fixtures/bad.uv.lock
 python -m depbisect bisect old.uv.lock new.uv.lock --project ./my-test-project --wheelhouse ./trusted-wheels --execute --test python -- -m pytest -q
 ```
 
+Both `diff` and `bisect` accept `--input-format {auto,flat,uv}`. The default
+`auto` detects each snapshot by filename: `.lock` is uv (case-insensitive), and
+other suffixes are flat pins. When both input files use a different naming
+convention, choose the parser explicitly without renaming the files:
+
+```bash
+# Exact name==version pins with a .lock suffix.
+python -m depbisect diff good-requirements.lock bad-requirements.lock --input-format flat
+# uv lock contents saved with a .txt suffix.
+python -m depbisect diff good-uv.txt bad-uv.txt --input-format uv
+```
+
+An explicit choice applies to both snapshots, regardless of their suffixes.
+Invalid input is an error, not a fallback to the other parser. Use `auto` for
+mixed-format comparisons; the restriction on mixed-format bisect still applies.
+
 Use `diff --detailed` to see which changes affect the project's own dependencies.
 
 ```bash
@@ -193,6 +209,13 @@ portable deterministic smoke test.
   verifying 1-minimality. No unknown result is treated as passing.
 - BASELINE_NOT_PASSING / REGRESSION_NOT_REPRODUCED / NO_CHANGES: the boundary
   conditions for reliable isolation were not met.
+
+For a PARTIAL result, the text report lists which single removals could not
+be verified. In JSON, `unknown_removals` names changes whose removal was
+probed and returned UNKNOWN. `budget_skipped_removals` names changes whose
+removal could not be tested within the budget. For example, `["a"]` means
+the check **without** the change to `a`. Both arrays refer only to the final
+candidate. Skipped checks never contribute to the trial count or outcome totals.
 
 Exit 0 means FOUND (or successful diff); exit 2 means other bisect statuses
 or usage error. Installation failures, dependency conflicts, subprocess

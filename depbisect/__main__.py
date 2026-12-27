@@ -8,17 +8,24 @@ import sys
 from collections import Counter
 from . import __version__
 from .core import apply, diff, isolate, Outcome
-from .lockfiles import read_snapshot_with_hash, validate_pair
+from .lockfiles import INPUT_FORMATS, read_snapshot_with_hash, validate_pair
 from .runner import Runner
 
-def _next_step(status):
+def _next_step(result):
+    if result.status == "PARTIAL":
+        steps = []
+        if result.budget_skipped_removals:
+            steps.append("Increase the probe budget to test the skipped removals.")
+        if result.unknown_removals:
+            steps.append("Check the UNKNOWN trial reasons before rerunning.")
+        return " ".join(steps)
+
     return {
         "FOUND": "Confirm the candidate change set in the original project, then pin or report the affected versions.",
-        "PARTIAL": "Increase the probe budget or timeout, and resolve unknown installations before rerunning.",
         "BASELINE_NOT_PASSING": "Verify the known-good snapshot, wheel availability and test command before bisecting.",
         "REGRESSION_NOT_REPRODUCED": "Verify that the bad snapshot fails with the same test command; inspect unknown outcomes.",
         "NO_CHANGES": "The package pins are identical; compare other changes such as Python, code or configuration.",
-    }[status]
+    }[result.status]
 
 
 def _with_progress(probe, budget):
@@ -45,6 +52,8 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("good", type=Path, help="known-good flat pins or .lock (uv) snapshot")
         p.add_argument("bad", type=Path, help="known-bad flat pins or .lock (uv) snapshot")
+        p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
+                       help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
         p.add_argument("--json", action="store_true")
         if name == "diff":
             p.add_argument("--detailed", action="store_true",
@@ -69,8 +78,8 @@ def main(argv=None):
         argv = argv[:split]
     args = parser.parse_args(argv)
     try:
-        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good)
-        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad)
+        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
+        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
         validate_pair(good_snapshot, bad_snapshot, executing=args.mode == "bisect")
         good, bad = good_snapshot.pins, bad_snapshot.pins
         if args.mode == "diff" and args.detailed:
@@ -133,7 +142,7 @@ def main(argv=None):
                 trial.reason for trial in result.trials if trial.outcome.value == "UNKNOWN"
             )),
         }
-        report["next_step"] = _next_step(result.status)
+        report["next_step"] = _next_step(result)
         if good_snapshot.format == "uv":
             report["reproducibility_note"] = (
                 "The uv locks are projected to package name/version pins, not uv sync or hash-verified installs."
@@ -172,6 +181,10 @@ def main(argv=None):
             )
             for change in result.changes:
                 print(f"  {change}")
+            if result.unknown_removals:
+                print("Removals returning UNKNOWN: " + ", ".join(result.unknown_removals))
+            if result.budget_skipped_removals:
+                print("Removals skipped (budget exhausted): " + ", ".join(result.budget_skipped_removals))
             for trial in result.trials:
                 print(f"  {trial.outcome.value:7} [{', '.join(c.name for c in trial.changes) or 'baseline'}] "
                       f"{trial.reason} ({trial.duration_seconds:.2f}s)")

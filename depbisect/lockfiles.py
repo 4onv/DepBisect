@@ -17,6 +17,7 @@ _RANGE = re.compile(
     r">=\s*(\d+)\.(\d+)(?:\.(\d+))?(?:\s*,\s*<\s*(\d+)\.(\d+)(?:\.(\d+))?)?"
 )
 _PYPI = "https://pypi.org/simple"
+INPUT_FORMATS = ("auto", "flat", "uv")
 
 
 @dataclass(frozen=True)
@@ -65,14 +66,16 @@ class Snapshot:
         }
 
 
-def read_snapshot(path: Path) -> Snapshot:
-    """Detect a uv lock by .lock suffix; anything else is a flat pin file."""
-    return read_snapshot_with_hash(path)[0]
+def read_snapshot(path: Path, *, input_format: str = "auto") -> Snapshot:
+    """Read flat pins or a uv lock, detecting by suffix only in auto mode."""
+    return read_snapshot_with_hash(path, input_format=input_format)[0]
 
 
-def read_snapshot_with_hash(path: Path) -> tuple[Snapshot, str]:
+def read_snapshot_with_hash(path: Path, *, input_format: str = "auto") -> tuple[Snapshot, str]:
     """Parse and hash the same bytes, even if the file changes during a probe."""
-    is_uv = path.suffix.lower() == ".lock"
+    if input_format not in INPUT_FORMATS:
+        raise ValueError("input format must be auto, flat or uv")
+    is_uv = input_format == "uv" or (input_format == "auto" and path.suffix.lower() == ".lock")
     if is_uv and tomllib is None:
         raise ValueError("uv.lock parsing requires Python 3.11+; flat pins work on 3.10")
     data = path.read_bytes()

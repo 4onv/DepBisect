@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from depbisect.core import Outcome
-from depbisect.lockfiles import Snapshot, read_snapshot, validate_pair
+from depbisect.lockfiles import Snapshot, read_snapshot, read_snapshot_with_hash, validate_pair
 from depbisect.__main__ import main
 from depbisect import lockfiles
 
@@ -21,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class SnapshotProvenance(unittest.TestCase):
-    def check_report(self, good_bytes, bad_bytes, suffix):
+    def check_report(self, good_bytes, bad_bytes, suffix, input_format=None):
         with tempfile.TemporaryDirectory() as directory:
             good = Path(directory) / ("good" + suffix)
             bad = Path(directory) / ("bad" + suffix)
@@ -36,6 +36,8 @@ class SnapshotProvenance(unittest.TestCase):
                 return Outcome.FAIL, "regression"
 
             args = ["bisect", str(good), str(bad), "--project", directory, "--wheelhouse", directory]
+            if input_format is not None:
+                args.extend(["--input-format", input_format])
             output = io.StringIO()
             with patch("depbisect.__main__.Runner", return_value=probe), contextlib.redirect_stdout(output):
                 code = main([*args, "--execute", "--json", "--test", "python"])
@@ -45,13 +47,73 @@ class SnapshotProvenance(unittest.TestCase):
         self.assertEqual(report["summary"]["probes"], 2)
         self.assertEqual(report["inputs"]["good_sha256"], hashlib.sha256(good_bytes).hexdigest())
         self.assertEqual(report["inputs"]["bad_sha256"], hashlib.sha256(bad_bytes).hexdigest())
+        expected_format = input_format or ("uv" if suffix == ".lock" else "flat")
+        expected_metadata = {
+            "format": expected_format,
+            "packages": 2 if expected_format == "uv" else 1,
+            "root_project": "depbisect-lock-example" if expected_format == "uv" else None,
+            "requires_python": ">=3.11.0" if expected_format == "uv" else None,
+        }
+        for side in ("good", "bad"):
+            self.assertEqual(report["inputs"][f"{side}_snapshot"], expected_metadata)
 
     def test_flat_report_uses_original_bytes(self):
         self.check_report(b"\xef\xbb\xbfidna==3.10\r\n", b"idna==3.11\n", ".txt")
 
+    def test_explicit_flat_report_uses_original_bytes(self):
+        self.check_report(
+            b"\xef\xbb\xbfidna==3.10\r\n", b"idna==3.11\n", ".lock", "flat"
+        )
+
     @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
     def test_uv_report_uses_original_bytes(self):
         self.check_report(GOOD.read_bytes(), BAD.read_bytes(), ".lock")
+
+    @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
+    def test_explicit_uv_report_uses_original_bytes(self):
+        self.check_report(GOOD.read_bytes(), BAD.read_bytes(), ".txt", "uv")
+
+
+class SnapshotFormats(unittest.TestCase):
+    def test_explicit_flat_lock_and_default_auto(self):
+        data = b"\xef\xbb\xbfidna==3.10\r\n"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "requirements.lock"
+            path.write_bytes(data)
+            with self.assertRaises(ValueError):
+                read_snapshot(path)
+            with self.assertRaises(ValueError):
+                read_snapshot(path, input_format="auto")
+            expected = Snapshot({"idna": "3.10"}, "flat")
+            self.assertEqual(read_snapshot(path, input_format="flat"), expected)
+            self.assertEqual(
+                read_snapshot_with_hash(path, input_format="flat"),
+                (expected, hashlib.sha256(data).hexdigest()),
+            )
+            path = path.with_suffix(".txt")
+            path.write_bytes(data)
+            self.assertEqual(read_snapshot(path), expected)
+            self.assertEqual(read_snapshot(path, input_format="auto"), expected)
+            with self.assertRaisesRegex(ValueError, "input format"):
+                read_snapshot(path, input_format="unknown")
+
+    def test_cli_explicit_flat_diff(self):
+        with tempfile.TemporaryDirectory() as directory:
+            good = Path(directory) / "good.lock"
+            bad = Path(directory) / "bad.LOCK"
+            good.write_text("idna==3.10\n", encoding="utf-8")
+            bad.write_text("idna==3.11\n", encoding="utf-8")
+            command = [sys.executable, "-B", "-m", "depbisect", "diff", str(good), str(bad), "--json"]
+            auto = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+            self.assertEqual(auto.returncode, 2)
+            result = subprocess.run(
+                [*command, "--input-format", "flat"], cwd=ROOT, capture_output=True, text=True
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(
+                json.loads(result.stdout),
+                [{"name": "idna", "before": "3.10", "after": "3.11"}],
+            )
 
 
 class MissingToml(unittest.TestCase):
@@ -60,6 +122,15 @@ class MissingToml(unittest.TestCase):
             self.assertEqual(read_snapshot(ROOT / "demo/good.txt").format, "flat")
             with self.assertRaisesRegex(ValueError, "Python 3.11"):
                 read_snapshot(GOOD)
+
+    def test_explicit_formats_without_tomllib(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "requirements.lock"
+            path.write_text("idna==3.10\n", encoding="utf-8")
+            with patch.object(lockfiles, "tomllib", None):
+                self.assertEqual(read_snapshot(path, input_format="flat").pins, {"idna": "3.10"})
+                with self.assertRaisesRegex(ValueError, "Python 3.11"):
+                    read_snapshot(ROOT / "demo/good.txt", input_format="uv")
 
 
 @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
@@ -131,6 +202,55 @@ class UvLockTests(unittest.TestCase):
             cwd=ROOT, check=True, capture_output=True, text=True
         )
         self.assertEqual(json.loads(result.stdout), [{"name": "idna", "before": "3.10", "after": "3.11"}])
+
+    def test_explicit_uv_on_non_lock_suffix(self):
+        with tempfile.TemporaryDirectory() as directory:
+            good = Path(directory) / "good.txt"
+            bad = Path(directory) / "bad.txt"
+            good.write_bytes(GOOD.read_bytes())
+            bad.write_bytes(BAD.read_bytes())
+            self.assertEqual(read_snapshot(good, input_format="uv"), read_snapshot(GOOD))
+            result = subprocess.run(
+                [sys.executable, "-B", "-m", "depbisect", "diff", str(good), str(bad),
+                 "--input-format", "uv", "--json"],
+                cwd=ROOT, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(json.loads(result.stdout), [{"name": "idna", "before": "3.10", "after": "3.11"}])
+            upper = good.with_suffix(".LOCK")
+            upper.write_bytes(GOOD.read_bytes())
+            self.assertEqual(read_snapshot(upper, input_format="auto"), read_snapshot(GOOD))
+
+    def test_explicit_invalid_uv_never_falls_back(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "requirements.txt"
+            path.write_text("idna==3.10\n", encoding="utf-8")
+            with patch.object(lockfiles, "read_pins", side_effect=AssertionError("unexpected fallback")):
+                with self.assertRaisesRegex(ValueError, "invalid uv TOML"):
+                    read_snapshot(path, input_format="uv")
+            result = subprocess.run(
+                [sys.executable, "-B", "-m", "depbisect", "diff", str(path), str(path),
+                 "--input-format", "uv", "--json"],
+                cwd=ROOT, capture_output=True, text=True,
+            )
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("invalid uv TOML", result.stderr)
+            self.assertEqual(result.stdout, "")
+
+    def test_auto_mixed_formats_diff_but_not_bisect(self):
+        with tempfile.TemporaryDirectory() as directory:
+            flat = Path(directory) / "bad.txt"
+            flat.write_text("certifi==2025.8.3\nidna==3.11\n", encoding="utf-8")
+            with contextlib.redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(main(["diff", str(GOOD), str(flat), "--input-format", "auto", "--json"]), 0)
+            self.assertEqual(json.loads(output.getvalue()), [{"name": "idna", "before": "3.10", "after": "3.11"}])
+            with patch("depbisect.__main__.Runner") as runner, contextlib.redirect_stderr(io.StringIO()) as error:
+                with self.assertRaises(SystemExit) as exc:
+                    main(["bisect", str(GOOD), str(flat), "--input-format", "auto",
+                          "--project", directory, "--wheelhouse", directory, "--execute", "--test", "python"])
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn("mixed snapshot formats", error.getvalue())
+            runner.assert_not_called()
 
     def test_cli_reports_lock_provenance_and_unknown(self):
         def probe(changes):
