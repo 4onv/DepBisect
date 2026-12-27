@@ -48,7 +48,9 @@ python -m depbisect bisect demo/good.txt demo/bad.txt --project demo/project --w
 ```
 
 For the installed CLI, run `python -m pip install .` from this repository,
-then use `depbisect` instead of `python -m depbisect`.
+then use `depbisect` instead of `python -m depbisect`. The distribution name
+is `depbisect-cli`; the installed command and importable module remain
+`depbisect`. See [release notes](CHANGELOG.md) for changes.
 
 [See local test results](TEST_REPORT.md) · [See GitHub CI](https://github.com/DoneitP1/DepBisect/actions) · [Native uv.lock support](#native-uvlock-support-v02)
 
