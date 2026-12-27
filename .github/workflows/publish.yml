@@ -1,0 +1,72 @@
+name: Publish DepBisect 0.3.0
+on: workflow_dispatch
+permissions: {}
+concurrency:
+  group: depbisect-publish-0.3.0
+  cancel-in-progress: false
+jobs:
+  build:
+    if: github.repository == 'DoneitP1/DepBisect' && github.ref == 'refs/heads/main' && github.actor == 'DoneitP1' && github.triggering_actor == 'DoneitP1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@08eba0b27e820071cde6df949e0beb9ba4906955 # v4.3.0
+        with:
+          ref: refs/tags/v0.3.0
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Verify approved release tag and package metadata
+        run: |
+          test "$(git rev-parse HEAD)" = dd2c80e5ff587bce503c06100d073a775d5455bb
+          test "$(git rev-parse 'refs/tags/v0.3.0^{commit}')" = dd2c80e5ff587bce503c06100d073a775d5455bb
+          python - <<'PY'
+          import tomllib
+          with open('pyproject.toml', 'rb') as f:
+              package = tomllib.load(f)['project']
+          assert package['name'] == 'depbisect-cli'
+          assert package['version'] == '0.3.0'
+          assert package['scripts']['depbisect'] == 'depbisect.__main__:main'
+          PY
+      - name: Test and build
+        run: |
+          python -m unittest discover -s tests -q
+          python -m pip install 'build==1.3.0' 'setuptools==84.2.1' 'twine==6.2.0'
+          python -m build --no-isolation
+          python -m twine check --strict dist/*
+          python - <<'PY'
+          from pathlib import Path
+          assert {p.name for p in Path('dist').iterdir()} == {
+              'depbisect_cli-0.3.0-py3-none-any.whl',
+              'depbisect_cli-0.3.0.tar.gz',
+          }
+          PY
+          python -m venv "$RUNNER_TEMP/release-check"
+          "$RUNNER_TEMP/release-check/bin/python" -m pip install --no-index --no-deps dist/depbisect_cli-0.3.0-py3-none-any.whl
+          cd "$RUNNER_TEMP"
+          test "$("$RUNNER_TEMP/release-check/bin/depbisect" --version)" = 'DepBisect 0.3.0'
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: depbisect-cli-0.3.0
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+  publish:
+    needs: build
+    if: github.repository == 'DoneitP1/DepBisect' && github.ref == 'refs/heads/main' && github.actor == 'DoneitP1' && github.triggering_actor == 'DoneitP1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: pypi
+      url: https://pypi.org/project/depbisect-cli/
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: depbisect-cli-0.3.0
+          path: dist/
+      - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
