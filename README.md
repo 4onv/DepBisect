@@ -132,6 +132,22 @@ python -m depbisect diff tests/fixtures/good.uv.lock tests/fixtures/bad.uv.lock
 python -m depbisect bisect old.uv.lock new.uv.lock --project ./my-test-project --wheelhouse ./trusted-wheels --execute --test python -- -m pytest -q
 ```
 
+Both `diff` and `bisect` accept `--input-format {auto,flat,uv}`. The default
+`auto` detects each snapshot by filename: `.lock` is uv (case-insensitive), and
+other suffixes are flat pins. When both input files use a different naming
+convention, choose the parser explicitly without renaming the files:
+
+```bash
+# Exact name==version pins with a .lock suffix.
+python -m depbisect diff good-requirements.lock bad-requirements.lock --input-format flat
+# uv lock contents saved with a .txt suffix.
+python -m depbisect diff good-uv.txt bad-uv.txt --input-format uv
+```
+
+An explicit choice applies to both snapshots, regardless of their suffixes.
+Invalid input is an error, not a fallback to the other parser. Use `auto` for
+mixed-format comparisons; the restriction on mixed-format bisect still applies.
+
 The parser accepts uv lock version 1, revisions 0–5, for a **single virtual root
 project** using the public PyPI registry. It requires a complete reachable
 dependency graph, one exact version per package, universal Python wheels
