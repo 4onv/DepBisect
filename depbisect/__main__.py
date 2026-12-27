@@ -5,10 +5,11 @@ import math
 import platform
 from pathlib import Path
 import sys
+from time import monotonic
 from collections import Counter
 from . import __version__
 from .core import apply, diff, isolate, Outcome
-from .lockfiles import INPUT_FORMATS, read_snapshot_with_hash, validate_pair
+from .lockfiles import INPUT_FORMATS, read_snapshot_with_hash, validate_pair, validate_snapshot
 from .runner import Runner
 
 def _next_step(result):
@@ -44,6 +45,67 @@ def _with_progress(probe, budget):
     return run
 
 
+def _validate_execution_args(parser, args):
+    if not args.execute:
+        parser.error(f"{args.mode} executes trusted code; pass --execute only after reviewing it")
+    if not args.allow_index and args.wheelhouse is None:
+        parser.error("provide --wheelhouse (offline) or explicitly opt into --allow-index")
+    if args.wheelhouse and not args.wheelhouse.is_dir():
+        parser.error("--wheelhouse must be a directory")
+    if not args.project.is_dir() or args.project.resolve() == Path(args.project.anchor or "/"):
+        parser.error("--project must be a dedicated project directory")
+    invalid_timeout = not math.isfinite(args.timeout) or args.timeout <= 0
+    if args.mode == "bisect" and (args.budget < 2 or invalid_timeout):
+        parser.error("budget must be >= 2 and timeout must be a finite number > 0")
+    elif invalid_timeout:
+        parser.error("timeout must be a finite number > 0")
+
+
+def _runtime(args):
+    return {
+        "depbisect_version": __version__,
+        "python_version": platform.python_version(),
+        "python_implementation": platform.python_implementation(),
+        "os": platform.system(),
+        "architecture": platform.machine(),
+        "index_mode": "allow-index" if args.allow_index else "offline",
+    }
+
+
+_UV_PROJECTION_NOTE = (
+    "The uv locks are projected to package name/version pins, not uv sync or hash-verified installs."
+)
+
+
+def _probe_one(parser, args, extra):
+    snapshot, digest = read_snapshot_with_hash(args.snapshot, input_format=args.input_format)
+    validate_snapshot(snapshot)
+    _validate_execution_args(parser, args)
+    runner = Runner(snapshot.pins, args.project, args.wheelhouse, args.test + extra,
+                    args.timeout, args.allow_index)
+    started = monotonic()
+    outcome, reason = runner(())
+    duration = monotonic() - started
+    report = {
+        "status": outcome.value,
+        "reason": reason,
+        "probes": 1,
+        "duration_seconds": duration,
+        "inputs": {"snapshot_sha256": digest, "snapshot": snapshot.metadata()},
+    }
+    if snapshot.format == "uv":
+        report["reproducibility_note"] = _UV_PROJECTION_NOTE
+    if args.json:
+        report["runtime"] = _runtime(args)
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"Status: {outcome.value} | probes: 1 | probe time: {duration:.2f}s")
+        print(f"Reason: {reason}")
+        if "reproducibility_note" in report:
+            print(report["reproducibility_note"])
+    return {Outcome.PASS: 0, Outcome.FAIL: 1, Outcome.UNKNOWN: 2}[outcome]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Isolate dependency regressions with reproducible tests.")
     parser.add_argument("--version", action="version", version=f"DepBisect {__version__}")
@@ -67,6 +129,18 @@ def main(argv=None):
             p.add_argument("--timeout", type=float, default=120)
             p.add_argument("--test", nargs="+", required=True,
                            help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
+    p = sub.add_parser("probe")
+    p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to probe once")
+    p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
+                   help="snapshot format (default: auto; .lock means uv, otherwise flat)")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--project", type=Path, required=True)
+    p.add_argument("--wheelhouse", type=Path)
+    p.add_argument("--allow-index", action="store_true")
+    p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
+    p.add_argument("--timeout", type=float, default=120)
+    p.add_argument("--test", nargs="+", required=True,
+                   help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
     argv = list(sys.argv[1:] if argv is None else argv)
     extra = []
     if "--" in argv:
@@ -75,6 +149,8 @@ def main(argv=None):
         argv = argv[:split]
     args = parser.parse_args(argv)
     try:
+        if args.mode == "probe":
+            return _probe_one(parser, args, extra)
         good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
         bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
         validate_pair(good_snapshot, bad_snapshot, executing=args.mode == "bisect")
@@ -89,16 +165,7 @@ def main(argv=None):
                 print(f"Snapshots: {good_snapshot.format} ({len(good)} packages) -> {bad_snapshot.format} ({len(bad)} packages)")
                 print("\n".join(map(str, changes)) or "No dependency changes")
             return 0
-        if not args.execute:
-            parser.error("bisect executes trusted code; pass --execute only after reviewing it")
-        if not args.allow_index and args.wheelhouse is None:
-            parser.error("provide --wheelhouse (offline) or explicitly opt into --allow-index")
-        if args.wheelhouse and not args.wheelhouse.is_dir():
-            parser.error("--wheelhouse must be a directory")
-        if not args.project.is_dir() or args.project.resolve() == Path(args.project.anchor or "/"):
-            parser.error("--project must be a dedicated project directory")
-        if args.budget < 2 or not math.isfinite(args.timeout) or args.timeout <= 0:
-            parser.error("budget must be >= 2 and timeout must be a finite number > 0")
+        _validate_execution_args(parser, args)
         if args.write_candidate is not None:
             target = args.write_candidate
             if target.exists() or target.is_symlink():
@@ -111,14 +178,7 @@ def main(argv=None):
         result = isolate(changes, probe, args.budget)
         report = asdict(result)
         if args.json:
-            report["runtime"] = {
-                "depbisect_version": __version__,
-                "python_version": platform.python_version(),
-                "python_implementation": platform.python_implementation(),
-                "os": platform.system(),
-                "architecture": platform.machine(),
-                "index_mode": "allow-index" if args.allow_index else "offline",
-            }
+            report["runtime"] = _runtime(args)
         report["inputs"] = {
             "good_sha256": good_sha256,
             "bad_sha256": bad_sha256,
@@ -138,9 +198,7 @@ def main(argv=None):
         }
         report["next_step"] = _next_step(result)
         if good_snapshot.format == "uv":
-            report["reproducibility_note"] = (
-                "The uv locks are projected to package name/version pins, not uv sync or hash-verified installs."
-            )
+            report["reproducibility_note"] = _UV_PROJECTION_NOTE
         if args.write_candidate is not None:
             # Only export a candidate that actually failed, never a boundary
             # failure or a candidate inferred from unknown test outcomes.
