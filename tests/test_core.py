@@ -21,6 +21,28 @@ class Core(unittest.TestCase):
             for invalid in ("foo>=1", "foo==1;sys_platform=='linux'", "-r other.txt", "foo @ file:///tmp/a"):
                 p.write_text(invalid)
                 with self.assertRaises(ValueError): read_pins(p)
+    def test_pins_utf8_bom(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "pins"
+            for prefix in ("", "# comment\n"):
+                with self.subTest(prefix=prefix):
+                    snapshot = prefix + "Foo_bar==1.2 # pinned\nbaz==3\n"
+                    p.write_text(snapshot, encoding="utf-8")
+                    expected = read_pins(p)
+                    self.assertEqual(expected, {"foo-bar": "1.2", "baz": "3"})
+                    p.write_text(snapshot, encoding="utf-8-sig")
+                    self.assertEqual(read_pins(p), expected)
+
+    def test_pins_utf8_bom_validation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "pins"
+            p.write_text("Foo_bar==1\nfoo.bar==2\n", encoding="utf-8-sig")
+            with self.assertRaisesRegex(ValueError, ":2: duplicate package foo-bar"):
+                read_pins(p)
+            p.write_text("foo==1\nbar>=2\n", encoding="utf-8-sig")
+            with self.assertRaisesRegex(ValueError, ":2: expected an exact name==version pin"):
+                read_pins(p)
+
     def setUp(self):
         self.changes = tuple(Change(str(i),"1","2") for i in range(8))
     def test_interaction(self):
