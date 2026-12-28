@@ -77,6 +77,29 @@ _UV_PROJECTION_NOTE = (
 )
 
 
+def _capture():
+    from importlib.metadata import distributions
+    from .core import DIST_NAME, PIN, read_pins
+
+    lines = []
+    for dist in distributions():
+        fields = dist.metadata
+        name = fields.get("Name", "")
+        version = fields.get("Version", "")
+        if not DIST_NAME.fullmatch(name):
+            raise ValueError(f"invalid or missing distribution name: {name!r}")
+        # Metadata must describe a single pin, never a comment or another line.
+        line = f"{name}=={version}"
+        if not PIN.fullmatch(line):
+            raise ValueError(f"invalid or missing version for {name}: {version!r}")
+        lines.append(line)
+
+    # Apply the same version and duplicate checks as diff before printing any pins.
+    pins = read_pins(Path("installed metadata"), data="\n".join(lines).encode("utf-8"))
+    for name, version in sorted(pins.items()):
+        print(f"{name}=={version}")
+
+
 def _probe_one(parser, args, extra):
     snapshot, digest = read_snapshot_with_hash(args.snapshot, input_format=args.input_format)
     validate_snapshot(snapshot)
@@ -106,34 +129,10 @@ def _probe_one(parser, args, extra):
     return {Outcome.PASS: 0, Outcome.FAIL: 1, Outcome.UNKNOWN: 2}[outcome]
 
 
-def _capture():
-    from importlib.metadata import distributions
-    from .core import DIST_NAME, PIN, canonical
-
-    pins = {}
-    for dist in distributions():
-        fields = dist.metadata
-        name = fields.get("Name", "")
-        version = fields.get("Version", "")
-        if not DIST_NAME.fullmatch(name):
-            raise ValueError(f"invalid or missing distribution name: {name!r}")
-        if not PIN.fullmatch(f"{name}=={version}"):
-            raise ValueError(f"invalid or missing version for {name}: {version!r}")
-        key = canonical(name)
-        if key in pins:
-            raise ValueError(f"duplicate installed distribution: {key}")
-        pins[key] = version
-
-    # Validate the entire environment before writing redirected output.
-    for name in sorted(pins):
-        print(f"{name}=={pins[name]}")
-
-
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Isolate dependency regressions with reproducible tests.")
     parser.add_argument("--version", action="version", version=f"DepBisect {__version__}")
     sub = parser.add_subparsers(dest="mode", required=True)
-    sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
         p.add_argument("good", type=Path, help="known-good flat pins or .lock (uv) snapshot")
@@ -168,6 +167,7 @@ def main(argv=None):
     p.add_argument("--timeout", type=float, default=120)
     p.add_argument("--test", nargs="+", required=True,
                    help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
+    sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
     argv = list(sys.argv[1:] if argv is None else argv)
     extra = []
     if "--" in argv:
@@ -175,14 +175,17 @@ def main(argv=None):
         extra = argv[split+1:]
         argv = argv[:split]
     args = parser.parse_args(argv)
+    if args.mode == "capture":
+        if extra:
+            parser.error("unexpected arguments after --")
+        try:
+            _capture()
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        return 0
     try:
         if args.mode == "probe":
             return _probe_one(parser, args, extra)
-        if args.mode == "capture":
-            if extra:
-                parser.error("unexpected arguments after --")
-            _capture()
-            return 0
         good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
         bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
         validate_pair(good_snapshot, bad_snapshot, executing=args.mode == "bisect")

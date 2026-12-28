@@ -41,6 +41,7 @@ class CaptureTests(unittest.TestCase):
         for index, (name, version, message) in enumerate([
             ("alpha.beta", "2", "duplicate"), ("", "1", "name"),
             ("bad name", "1", "name"), ("other", "", "version"), ("other", ">=3", "version"),
+            ("other", "1 # comment", "version"),
         ]):
             with self.subTest(name=name, version=version):
                 items = [good, self.distribution(str(index), name, version)]
@@ -52,6 +53,13 @@ class CaptureTests(unittest.TestCase):
                 self.assertEqual(caught.exception.code, 2)
                 self.assertIn(message, err.getvalue().lower())
                 self.assertEqual(out.getvalue(), "")
+
+    def test_unexpected_arguments_do_not_capture(self):
+        with patch.object(metadata, "distributions") as discover, \
+                contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as caught:
+            main(["capture", "--", "extra"])
+        self.assertEqual(caught.exception.code, 2)
+        discover.assert_not_called()
 
     def test_clean_interpreter(self):
         # Disable site packages and ignore PYTHONPATH. Only the source tree is visible.
