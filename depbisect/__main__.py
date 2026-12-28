@@ -178,6 +178,29 @@ _UV_PROJECTION_NOTE = (
 )
 
 
+def _capture():
+    from importlib.metadata import distributions
+    from .core import DIST_NAME, PIN, read_pins
+
+    lines = []
+    for dist in distributions():
+        fields = dist.metadata
+        name = fields.get("Name", "")
+        version = fields.get("Version", "")
+        if not DIST_NAME.fullmatch(name):
+            raise ValueError(f"invalid or missing distribution name: {name!r}")
+        # Metadata must describe a single pin, never a comment or another line.
+        line = f"{name}=={version}"
+        if not PIN.fullmatch(line):
+            raise ValueError(f"invalid or missing version for {name}: {version!r}")
+        lines.append(line)
+
+    # Apply the same version and duplicate checks as diff before printing any pins.
+    pins = read_pins(Path("installed metadata"), data="\n".join(lines).encode("utf-8"))
+    for name, version in sorted(pins.items()):
+        print(f"{name}=={version}")
+
+
 def _probe_one(parser, args, extra):
     snapshot, digest = read_snapshot_with_hash(args.snapshot, input_format=args.input_format)
     _validate_execution_args(parser, args)
@@ -322,7 +345,16 @@ def _run(argv):
         split = argv.index("--")
         extra = argv[split+1:]
         argv = argv[:split]
+    sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
     args = parser.parse_args(argv)
+    if args.mode == "capture":
+        if extra:
+            parser.error("unexpected arguments after --")
+        try:
+            _capture()
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        return 0
     try:
         if args.mode == "export-pins":
             if extra:

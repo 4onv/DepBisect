@@ -75,6 +75,22 @@ Unlike `git bisect`, which usually searches project commits, DepBisect varies
 the package versions while keeping a selected copy of your project fixed.
 It is not a dependency resolver, vulnerability scanner or security sandbox.
 
+## Capture installed versions
+
+Run this with the Python interpreter for each environment, using a different
+output file each time. DepBisect must be available to that interpreter.
+
+```bash
+python -m depbisect capture > good.txt
+```
+
+This reads installed distribution metadata without importing the packages.
+It writes sorted, normalized names and preserves the recorded version spelling.
+Duplicate normalized names or invalid flat pins stop capture before any pins
+are printed. Check the exit status before using the file. Inspect the result
+for tooling such as pip and DepBisect itself. Flat pins do not record the
+interpreter, platform, package sources, editable paths, hashes or build options.
+
 ## Real project
 
 Supply two complete, platform-specific snapshots in exact `name==version`
