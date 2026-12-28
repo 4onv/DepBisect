@@ -3,6 +3,7 @@ import unittest
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 from time import monotonic
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from depbisect.core import Outcome
@@ -94,6 +95,18 @@ class RunnerTests(unittest.TestCase):
                     self.assertEqual(result[1], reason)
                     self.assertEqual(result.phase_seconds, expected)
                     self.assertEqual(list(result.phase_seconds), list(expected))
+
+    def test_phase_seconds_when_the_search_deadline_passes(self):
+        # The time allowance runs out while the package installation is running.
+        with tempfile.TemporaryDirectory() as tmp:
+            left = iter([9, 9, 9, 9, 9, 0])
+            deadline = SimpleNamespace(remaining=lambda: next(left))
+            with patch("depbisect.runner.copy_project"), \
+                    patch("depbisect.runner.subprocess.run", return_value=CompletedProcess([], 0)):
+                result = Runner({"example": "1.0"}, Path(tmp), None, ["python", "test.py"], 10,
+                                deadline=deadline)(())
+        self.assertEqual((result.phase, result.reason_code), ("install", "time_budget_exhausted"))
+        self.assertEqual(list(result.phase_seconds), ["setup", "install"])
 
     def test_probe_can_start_the_fresh_environment_python(self):
         with tempfile.TemporaryDirectory() as tmp:

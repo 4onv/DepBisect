@@ -82,7 +82,7 @@ class ProbeResult(tuple):
         return result
 
     def __getnewargs__(self):
-        return (*self, self.phase, self.reason_code, self.phase_seconds)
+        return (*self, self.phase, self.reason_code)
 
 
 class _SearchTimeExpired(Exception):
