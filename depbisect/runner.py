@@ -42,7 +42,9 @@ class Runner:
                 home = root / "home"
                 home.mkdir()
                 venv_dir = root / "venv"
-                venv.EnvBuilder(with_pip=True).create(venv_dir)
+                # Match python -m venv. Copying a relocatable macOS interpreter
+                # can leave it unable to find libpython relative to the executable.
+                venv.EnvBuilder(with_pip=True, symlinks=os.name != "nt").create(venv_dir)
                 bindir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
                 python = bindir / ("python.exe" if os.name == "nt" else "python")
                 env = {"PATH": str(bindir) + os.pathsep + os.defpath,
