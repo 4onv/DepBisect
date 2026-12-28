@@ -86,7 +86,8 @@ def _with_progress(probe, budget, deadline=None):
         observation = probe(changes)
         if deadline is not None and deadline.remaining() <= 0:
             observation = ProbeResult(Outcome.UNKNOWN, "search time budget exhausted",
-                                      getattr(observation, "phase", None), "time_budget_exhausted")
+                                      getattr(observation, "phase", None), "time_budget_exhausted",
+                                      getattr(observation, "phase_seconds", None))
         outcome, reason = observation
         print(f"{label} {outcome.value}: {reason}", file=sys.stderr, flush=True)
         return observation
@@ -192,6 +193,7 @@ def _probe_one(parser, args, extra):
         "reason_code": getattr(observation, "reason_code", None),
         "probes": 1,
         "duration_seconds": duration,
+        "phase_seconds": getattr(observation, "phase_seconds", {}),
         "inputs": {"snapshot_sha256": digest, "snapshot": snapshot.metadata()},
     }
     if snapshot.format == "uv":

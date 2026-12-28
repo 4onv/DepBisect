@@ -1,5 +1,5 @@
 """Dependency snapshots and bounded delta debugging."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import re
 import math
@@ -78,6 +78,8 @@ class Trial:
     duration_seconds: float
     phase: str | None = None
     reason_code: str | None = None
+    # Only phases the probe reached; empty for a probe that returns a plain pair.
+    phase_seconds: dict[str, float] = field(default_factory=dict)
 
 @dataclass
 class Result:
@@ -162,7 +164,8 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
             # result is never allowed to establish passing/failing evidence.
             if deadline is not None and deadline.remaining() <= 0:
                 outcome, reason, reason_code = Outcome.UNKNOWN, "search time budget exhausted", "time_budget_exhausted"
-            trials.append(Trial(key, outcome, reason, duration, phase, reason_code))
+            trials.append(Trial(key, outcome, reason, duration, phase, reason_code,
+                                getattr(observation, "phase_seconds", {})))
             outcomes.append(outcome)
             if reason_code == "time_budget_exhausted":
                 if deadline is not None:

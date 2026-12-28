@@ -11,7 +11,7 @@ from unittest.mock import patch
 
 from depbisect.__main__ import main
 from depbisect.core import Outcome
-from depbisect.runner import Runner
+from depbisect.runner import ProbeResult, Runner
 
 
 class ProbeCodes(unittest.TestCase):
@@ -44,6 +44,18 @@ class ProbeCodes(unittest.TestCase):
                 restored = restore(result)
                 self.assertEqual(restored, (Outcome.UNKNOWN, "package installation failed"))
                 self.assertEqual((restored.phase, restored.reason_code), ("install", "install_failed"))
+                self.assertEqual(list(restored.phase_seconds), ["setup", "install"])
+                self.assertEqual(restored.phase_seconds, result.phase_seconds)
+
+    def test_result_without_phase_times_survives_copy_and_pickle(self):
+        result = ProbeResult(Outcome.PASS, "test exit 0", "test", "test_passed")
+        for restore in (copy.copy, copy.deepcopy, lambda pair: pickle.loads(pickle.dumps(pair))):
+            with self.subTest(restore=restore):
+                restored = restore(result)
+                self.assertEqual(restored, (Outcome.PASS, "test exit 0"))
+                self.assertEqual(restored.phase_seconds, {})
+        copied = copy.deepcopy(ProbeResult(Outcome.PASS, "test exit 0", "test", "test_passed", {"test": 1.0}))
+        self.assertEqual(copied.phase_seconds, {"test": 1.0})
 
     def test_single_probe(self):
         ok, failed = CompletedProcess([], 0), CompletedProcess([], 1)
