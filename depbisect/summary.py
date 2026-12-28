@@ -4,6 +4,7 @@ import json
 from collections import Counter
 
 from .core import PIN, Outcome, canonical
+from .reports import unwrap
 
 _NOTES = {
     "FOUND": "Reported as 1-minimal for this test. Other failing sets may exist.",
@@ -126,7 +127,7 @@ def _markdown(report):
 def summarize(path):
     """Read a bisect JSON file without replaying probes or echoing free text."""
     try:
-        return _markdown(json.loads(path.read_bytes()))
+        return _markdown(unwrap(json.loads(path.read_bytes()), mode="bisect"))
     except OSError as exc:
         raise ValueError("cannot read bisect report") from exc
     except (KeyError, TypeError, ValueError, RecursionError) as exc:

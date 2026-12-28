@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "mode": "diff",
+  "report": [
+    {
+      "name": "added",
+      "before": null,
+      "after": "2"
+    },
+    {
+      "name": "removed",
+      "before": "1",
+      "after": null
+    }
+  ]
+}

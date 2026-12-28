@@ -100,23 +100,33 @@ def read_snapshot(path: Path, *, input_format: str = "auto") -> Snapshot:
     return read_snapshot_with_hash(path, input_format=input_format)[0]
 
 
-def read_snapshot_with_hash(path: Path, *, input_format: str = "auto") -> tuple[Snapshot, str]:
-    """Parse and hash the same bytes, even if the file changes during a probe."""
+def _snapshot_format(path: Path, input_format: str):
     if input_format not in INPUT_FORMATS:
         raise ValueError("input format must be auto, flat or uv")
-    is_uv = input_format == "uv" or (input_format == "auto" and path.suffix.lower() == ".lock")
-    if is_uv and tomllib is None:
+    chosen = ("uv" if path.suffix.lower() == ".lock" else "flat") if input_format == "auto" else input_format
+    if chosen == "uv" and tomllib is None:
         raise ValueError("uv.lock parsing requires Python 3.11+; flat pins work on 3.10")
-    data = path.read_bytes()
+    return chosen
+
+
+def read_snapshot_with_hash(path: Path, *, input_format: str = "auto") -> tuple[Snapshot, str]:
+    """Parse and hash the same bytes, even if the file changes during a probe."""
+    chosen = _snapshot_format(path, input_format)
+    return _decode_snapshot(path.read_bytes(), path, chosen)
+
+
+def _decode_snapshot(data: bytes, source: Path, input_format: str) -> tuple[Snapshot, str]:
+    """Parse raw data from a file or stream, keeping the digest byte-exact."""
+    chosen = _snapshot_format(source, input_format)
     digest = hashlib.sha256(data).hexdigest()
-    if not is_uv:
-        return Snapshot(read_pins(path, data=data), "flat"), digest
+    if chosen == "flat":
+        return Snapshot(read_pins(source, data=data), "flat"), digest
     try:
         value = tomllib.loads(data.decode("utf-8"))
     except (tomllib.TOMLDecodeError, UnicodeDecodeError) as exc:
         # Avoid leaking arbitrary potentially private TOML content in diagnostics.
-        raise ValueError(f"{path.name}: invalid uv TOML") from exc
-    return _parse_uv(value, path.name), digest
+        raise ValueError(f"{source.name}: invalid uv TOML") from exc
+    return _parse_uv(value, source.name), digest
 
 
 def _parse_uv(data: dict, filename: str) -> Snapshot:

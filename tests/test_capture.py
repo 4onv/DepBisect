@@ -3,6 +3,7 @@ from importlib import metadata
 from importlib.util import find_spec
 import io
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -92,8 +93,16 @@ class CaptureTests(unittest.TestCase):
         self.assertIn("`NO_CHANGES`", summary.getvalue())
 
     def test_clean_interpreter(self):
-        # Disable site packages and ignore PYTHONPATH. Only the source tree is visible.
-        result = subprocess.run([sys.executable, "-E", "-S", "-m", "depbisect", "capture"],
-                                cwd=Path(__file__).resolve().parents[1], text=True, capture_output=True)
+        # A built sdist includes project egg-info, which importlib.metadata
+        # legitimately discovers from its working directory. Isolate the
+        # module itself to create a genuinely empty distribution environment.
+        shutil.copytree(Path(__file__).resolve().parents[1] / "depbisect",
+                        self.root / "depbisect")
+        command = [sys.executable, "-E", "-S", "-m", "depbisect", "capture"]
+        result = subprocess.run(command, cwd=self.root, text=True, capture_output=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, "")
+        self.distribution("Example-1", "Example", "1")
+        result = subprocess.run(command, cwd=self.root, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout, "example==1\n")

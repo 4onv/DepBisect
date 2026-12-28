@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "mode": "probe",
+  "report": {
+    "status": "FAIL",
+    "reason": "test exit 1",
+    "phase": "test",
+    "reason_code": "test_failed",
+    "probes": 1,
+    "duration_seconds": 0.0,
+    "phase_seconds": {
+      "test": 0.0
+    },
+    "inputs": {
+      "snapshot_sha256": "216dcf16a540935ac2046a0ab73f5ebb81e538a7be4a3d37acfc9301f610ed1e",
+      "snapshot": {
+        "format": "flat",
+        "packages": 1,
+        "root_project": null,
+        "requires_python": null
+      }
+    },
+    "runtime": {
+      "depbisect_version": "0.5.0",
+      "python_version": "3.12.0",
+      "python_implementation": "CPython",
+      "os": "Linux",
+      "architecture": "x86_64",
+      "index_mode": "offline"
+    }
+  }
+}

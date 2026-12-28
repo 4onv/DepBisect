@@ -1,0 +1,118 @@
+{
+  "schema_version": 1,
+  "mode": "bisect",
+  "report": {
+    "status": "PARTIAL",
+    "changes": [
+      {
+        "name": "added",
+        "before": null,
+        "after": "2"
+      },
+      {
+        "name": "removed",
+        "before": "1",
+        "after": null
+      }
+    ],
+    "trials": [
+      {
+        "changes": [],
+        "outcome": "PASS",
+        "reason": "test exit 0",
+        "duration_seconds": 0.0,
+        "phase": "test",
+        "reason_code": "test_passed",
+        "phase_seconds": {
+          "test": 0.0
+        }
+      },
+      {
+        "changes": [
+          {
+            "name": "added",
+            "before": null,
+            "after": "2"
+          },
+          {
+            "name": "removed",
+            "before": "1",
+            "after": null
+          }
+        ],
+        "outcome": "FAIL",
+        "reason": "test exit 1",
+        "duration_seconds": 0.0,
+        "phase": "test",
+        "reason_code": "test_failed",
+        "phase_seconds": {
+          "test": 0.0
+        }
+      },
+      {
+        "changes": [
+          {
+            "name": "removed",
+            "before": "1",
+            "after": null
+          }
+        ],
+        "outcome": "UNKNOWN",
+        "reason": "test exit 2",
+        "duration_seconds": 0.0,
+        "phase": "test",
+        "reason_code": "unexpected_exit",
+        "phase_seconds": {
+          "test": 0.0
+        }
+      }
+    ],
+    "one_minimal": false,
+    "unknown_removals": [
+      "added"
+    ],
+    "budget_skipped_removals": [
+      "removed"
+    ],
+    "boundary_evidence": null,
+    "runtime": {
+      "depbisect_version": "0.5.0",
+      "python_version": "3.12.0",
+      "python_implementation": "CPython",
+      "os": "Linux",
+      "architecture": "x86_64",
+      "index_mode": "offline"
+    },
+    "inputs": {
+      "good_sha256": "216dcf16a540935ac2046a0ab73f5ebb81e538a7be4a3d37acfc9301f610ed1e",
+      "bad_sha256": "983b01a9534e07c34693778aa83ad6c823a9855745982ce112890f8103cc3269",
+      "good_snapshot": {
+        "format": "flat",
+        "packages": 1,
+        "root_project": null,
+        "requires_python": null
+      },
+      "bad_snapshot": {
+        "format": "flat",
+        "packages": 1,
+        "root_project": null,
+        "requires_python": null
+      }
+    },
+    "summary": {
+      "candidate_changes": 2,
+      "budget": 3,
+      "probes": 3,
+      "total_probe_seconds": 0.0,
+      "outcomes": {
+        "PASS": 1,
+        "FAIL": 1,
+        "UNKNOWN": 1
+      },
+      "unknown_reasons": {
+        "test exit 2": 1
+      }
+    },
+    "next_step": "Increase the probe budget to test the skipped removals. Check the UNKNOWN trial reasons before rerunning."
+  }
+}
