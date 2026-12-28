@@ -51,7 +51,15 @@ class VersionComparison(unittest.TestCase):
     @unittest.skipUnless(packaging, "requires the pep440 extra")
     def test_invalid_even_if_unchanged(self):
         error = self.compare("a==legacy", "a==legacy", "--pep440", expected=2)
-        self.assertIn("a==legacy", error)
+        # The flat reader can reject the version before comparison starts.
+        self.assertIn("PEP 440 version", error)
+
+    @unittest.skipUnless(packaging, "requires the pep440 extra")
+    def test_comparison_validates_unchanged_pins_in_parsed_snapshots(self):
+        snapshot = Snapshot({"a": "legacy"}, "flat")
+        with patch("depbisect.__main__.read_snapshot_with_hash", return_value=(snapshot, "")):
+            error = self.compare("", "", "--pep440", expected=2)
+        self.assertIn("invalid PEP 440 version in a==legacy", error)
 
     @unittest.skipUnless(packaging, "requires the pep440 extra")
     def test_equivalent_pins_still_show_a_role_change(self):
