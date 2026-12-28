@@ -19,6 +19,29 @@ jobs:
       - run: python -m unittest discover -s tests -v
       - run: python demo/make_wheels.py
       - run: python -m depbisect bisect demo/good.txt demo/bad.txt --project demo/project --wheelhouse demo/wheelhouse --execute --test python test_regression.py
+  platform-smoke:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    env:
+      PIP_NO_INDEX: '1'
+      PIP_DISABLE_PIP_VERSION_CHECK: '1'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Exercise CLI paths and fresh venv
+        run: python -m unittest discover -s tests -p test_platform_smoke.py -v
+      - name: Generate bundled offline wheels
+        run: python demo/make_wheels.py
+      - name: Run bundled offline bisect
+        run: python -m depbisect bisect demo/good.txt demo/bad.txt --project demo/project --wheelhouse demo/wheelhouse --execute --test python test_regression.py
   package:
     runs-on: ubuntu-latest
     timeout-minutes: 15
