@@ -125,9 +125,19 @@ Mixed results and any UNKNOWN observation produce aggregate UNKNOWN.
 remain, the entire new group is skipped (UNKNOWN), and no partial group
 can certify a result. Cached groups cost no additional executions.
 For example, `--repeats 3 --budget 60` permits at most 20 unique candidates.
-Use `--progress` to see each actual attempt; `--json` keeps the individual
-`trials` and adds `repeated_candidates` with aggregate `outcome` and
-zero-based `trial_indices`, plus `summary.repeats` and `remaining_budget`.
+Use `--progress` to see each actual attempt. With `--repeats` greater than 1,
+`--json` keeps the individual `trials` and adds `summary.repeats`,
+`summary.remaining_budget` and `repeated_candidates`. Each recorded group
+includes its aggregate `outcome`, zero-based `trial_indices`, number of
+`attempts`, PASS/FAIL/UNKNOWN counts in `outcomes`, and the sum of its
+trial durations in `total_probe_seconds`. The `reason` field explains the
+aggregate outcome.
+
+- `UNANIMOUS` for all PASS or all FAIL.
+- `MIXED_OUTCOMES` for both PASS and FAIL with no UNKNOWN.
+- `UNKNOWN_ATTEMPT` if any attempt returned UNKNOWN, even alongside PASS and FAIL.
+
+Groups skipped for lack of budget have no entry in `repeated_candidates`.
 This is a consistency check, not statistical proof that a test is stable.
 The single-snapshot `probe` command still runs exactly once.
 
