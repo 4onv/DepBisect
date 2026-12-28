@@ -1,4 +1,5 @@
 """Fresh venv and isolated working directory per candidate (not security sandbox)."""
+import json
 import os
 import pathlib
 import shutil
@@ -22,6 +23,51 @@ def copy_project(source, destination, *, wheelhouse=None):
         return ignored
     shutil.copytree(source, destination, ignore=ignore)
 
+
+_PYTHON_INFO = """\
+import json, platform, sys, venv
+print(json.dumps([sys.version_info[:4], platform.python_version(),
+                  platform.python_implementation(), platform.system(), platform.machine()]))
+"""
+
+
+def _environment(root, home):
+    env = {"PATH": os.defpath, "HOME": str(home), "USERPROFILE": str(home),
+           "PIP_CONFIG_FILE": os.devnull, "PIP_DISABLE_PIP_VERSION_CHECK": "1",
+           "PIP_NO_INPUT": "1", "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
+           "TMPDIR": str(root), "TMP": str(root), "TEMP": str(root)}
+    for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"):
+        if key in os.environ:
+            env[key] = os.environ[key]
+    return env
+
+
+def inspect_python(path, timeout):
+    """Inspect a trusted local Python once, without searching PATH or echoing its output."""
+    if not path.is_absolute() or not path.is_file() or not os.access(path, os.X_OK):
+        raise ValueError("--python must point to a local Python executable")
+    try:
+        with tempfile.TemporaryDirectory(prefix="depbisect-python-") as root:
+            result = subprocess.run(
+                [str(path), "-I", "-B", "-S", "-c", _PYTHON_INFO],
+                cwd=root, env=_environment(root, root), stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout, check=True,
+            )
+        info, version, implementation, system, machine = json.loads(result.stdout)
+        major, minor, micro, level = info
+        if (not all(type(n) is int for n in (major, minor, micro))
+                or not all(isinstance(s, str) for s in (level, version, implementation, system, machine))):
+            raise ValueError
+    except subprocess.TimeoutExpired:
+        raise ValueError("--python interpreter check timed out") from None
+    except (OSError, subprocess.SubprocessError, TypeError, ValueError):
+        raise ValueError("--python must point to a working Python interpreter with venv") from None
+    return tuple(info), {
+        "python_version": version, "python_implementation": implementation,
+        "os": system, "architecture": machine,
+    }
+
+
 class ProbeResult(tuple):
     """Keep the (outcome, reason) pair for callers that unpack or compare it."""
 
@@ -37,7 +83,8 @@ class ProbeResult(tuple):
 
 class Runner:
     def __init__(self, good, project, wheelhouse, command, timeout, allow_index=False,
-                 *, project_subdir=None):
+                 *, project_subdir=None, python=None):
+        self.python = python
         self.good = good
         self.project = project.resolve()
         self.wheelhouse = wheelhouse.resolve() if wheelhouse else None
@@ -75,25 +122,25 @@ class Runner:
                 home = root / "home"
                 home.mkdir()
                 venv_dir = root / "venv"
-                # Match python -m venv. Copying a relocatable macOS interpreter
-                # can leave it unable to find libpython relative to the executable.
-                venv.EnvBuilder(with_pip=True, symlinks=os.name != "nt").create(venv_dir)
-                bindir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
-                python = bindir / ("python.exe" if os.name == "nt" else "python")
-                env = {"PATH": str(bindir) + os.pathsep + os.defpath,
-                       "HOME": str(home), "USERPROFILE": str(home),
-                       "VIRTUAL_ENV": str(venv_dir), "PIP_CONFIG_FILE": os.devnull,
-                       "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1",
-                       "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
-                       "TMPDIR": str(root), "TMP": str(root), "TEMP": str(root)}
-                for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"):
-                    if key in os.environ: env[key] = os.environ[key]
-                req = root / "pins.txt"
-                req.write_text("".join(f"{n}=={v}\n" for n, v in sorted(pins.items())))
+                env = _environment(root, home)
+
                 def run(args, *, cwd=work):
                     return subprocess.run(args, cwd=cwd, env=env,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                           timeout=self.timeout, check=False).returncode
+
+                # Both paths use the platform default symlink policy for relocatable interpreters.
+                if self.python is None:
+                    venv.EnvBuilder(with_pip=True, symlinks=os.name != "nt").create(venv_dir)
+                elif run([str(self.python), "-I", "-m", "venv", str(venv_dir)], cwd=root):
+                    return ProbeResult(Outcome.UNKNOWN, "environment setup failed",
+                                       phase, "subprocess_error")
+                bindir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+                python = bindir / ("python.exe" if os.name == "nt" else "python")
+                env["PATH"] = str(bindir) + os.pathsep + os.defpath
+                env["VIRTUAL_ENV"] = str(venv_dir)
+                req = root / "pins.txt"
+                req.write_text("".join(f"{n}=={v}\n" for n, v in sorted(pins.items())))
                 if pins:
                     install = [str(python), "-m", "pip", "install", "--no-deps",
                                "--only-binary=:all:", "--no-input", "-r", str(req)]

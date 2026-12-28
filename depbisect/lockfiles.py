@@ -277,19 +277,23 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
     )
 
 
-def validate_snapshot(snapshot: Snapshot) -> None:
-    """Check that the running Python can execute a supported snapshot."""
+def validate_snapshot(snapshot: Snapshot, *, python_info=None) -> None:
+    """Check the interpreter that will create the probe environment."""
     if snapshot.format == "uv":
-        current = tuple(sys.version_info[:3])
+        version = sys.version_info if python_info is None else python_info
+        current = tuple(version[:3])
         if (
-            sys.version_info.releaselevel != "final"
+            version[3] != "final"
             or current < snapshot.lower_python
             or (snapshot.upper_python is not None and current >= snapshot.upper_python)
         ):
-            raise ValueError(f"running Python {sys.version.split()[0]} does not satisfy uv lock range {snapshot.requires_python}")
+            label = (f"running Python {sys.version.split()[0]}" if python_info is None
+                     else "selected Python " + ".".join(map(str, current)))
+            raise ValueError(f"{label} does not satisfy uv lock range {snapshot.requires_python}")
 
 
-def validate_pair(good: Snapshot, bad: Snapshot, *, executing: bool = False) -> None:
+def validate_pair(good: Snapshot, bad: Snapshot, *, executing: bool = False,
+                  python_info=None) -> None:
     """Do not bisect across a different root project or supported Python range."""
     if good.format == bad.format == "uv":
         if good.root_project != bad.root_project:
@@ -300,4 +304,4 @@ def validate_pair(good: Snapshot, bad: Snapshot, *, executing: bool = False) -> 
         if good.format != bad.format:
             raise ValueError("mixed snapshot formats are ambiguous for bisect; use two uv locks or two flat snapshots")
         for snapshot in (good, bad):
-            validate_snapshot(snapshot)
+            validate_snapshot(snapshot, python_info=python_info)
