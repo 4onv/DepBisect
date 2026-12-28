@@ -167,13 +167,13 @@ def main(argv=None):
     p.add_argument("--timeout", type=float, default=120)
     p.add_argument("--test", nargs="+", required=True,
                    help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
-    sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
     argv = list(sys.argv[1:] if argv is None else argv)
     extra = []
     if "--" in argv:
         split = argv.index("--")
         extra = argv[split+1:]
         argv = argv[:split]
+    sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
     args = parser.parse_args(argv)
     if args.mode == "capture":
         if extra:
