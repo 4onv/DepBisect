@@ -1,5 +1,6 @@
 """Read a deliberately small, fail-closed subset of uv's universal lockfile."""
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
 import re
@@ -38,6 +39,7 @@ class Snapshot:
     lower_python: tuple[int, int, int] | None = None
     upper_python: tuple[int, int, int] | None = None
     direct_dependencies: frozenset[str] | None = None
+    _graph: dict[str, list[str]] | None = field(default=None, repr=False, compare=False)
 
     def role(self, name: str) -> str:
         if name not in self.pins:
@@ -45,6 +47,33 @@ class Snapshot:
         if self.direct_dependencies is None:
             return "unknown"
         return "direct" if name in self.direct_dependencies else "transitive"
+
+    def dependency_paths(self, name: str):
+        """Yield one shortest path through each parent reachable without the target."""
+        if self._graph is None or self.root_project is None:
+            raise ValueError("dependency paths require a uv lock")
+        if not DIST_NAME.fullmatch(name):
+            raise ValueError("expected a package name")
+        target = canonical(name)
+        if target not in self.pins:
+            raise ValueError(f"{target} is not a dependency in this lock")
+
+        # Visit each parent once. Never expand the target back into a cycle.
+        pending = deque([self.root_project])
+        previous = {self.root_project: None}
+        while pending:
+            parent = pending.popleft()
+            for child in sorted(self._graph[parent]):
+                if child == target:
+                    path = [target]
+                    node = parent
+                    while node is not None:
+                        path.append(node)
+                        node = previous[node]
+                    yield path[::-1]
+                elif child not in previous:
+                    previous[child] = parent
+                    pending.append(child)
 
     def detailed_diff(self, other: "Snapshot") -> tuple[DetailedChange, ...]:
         """Include role-only changes when both snapshots have a dependency graph."""
@@ -234,7 +263,16 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
             reject("virtual root metadata.requires-dist contains duplicate requirements")
         if set(root_metadata_names) != set(graph[root]):
             reject("virtual root metadata.requires-dist does not match its dependencies")
-    return Snapshot(pins, "uv", root, normalized_range, lower, upper, direct_dependencies=frozenset(graph[root]))
+    return Snapshot(
+        pins,
+        "uv",
+        root,
+        normalized_range,
+        lower,
+        upper,
+        direct_dependencies=frozenset(graph[root]),
+        _graph=graph,
+    )
 
 
 def validate_snapshot(snapshot: Snapshot) -> None:

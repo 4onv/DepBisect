@@ -10,7 +10,13 @@ from time import monotonic
 from collections import Counter
 from . import __version__
 from .core import apply, diff, isolate, Outcome
-from .lockfiles import INPUT_FORMATS, read_snapshot, read_snapshot_with_hash, validate_pair, validate_snapshot
+from .lockfiles import (
+    INPUT_FORMATS,
+    read_snapshot,
+    read_snapshot_with_hash,
+    validate_pair,
+    validate_snapshot,
+)
 from .runner import Runner
 
 def _next_step(result):
@@ -72,6 +78,26 @@ def _runtime(args):
         "os": platform.system(),
         "architecture": platform.machine(),
         "index_mode": "allow-index" if args.allow_index else "offline",
+    }
+
+
+def _repeated_candidate(attempts, start):
+    """Summarize the recorded trials in one complete repeat group."""
+    counts = Counter(t.outcome for t in attempts)
+    if counts[Outcome.UNKNOWN]:
+        aggregate, reason = Outcome.UNKNOWN, "UNKNOWN_ATTEMPT"
+    elif len(counts) > 1:
+        aggregate, reason = Outcome.UNKNOWN, "MIXED_OUTCOMES"
+    else:
+        aggregate, reason = attempts[0].outcome, "UNANIMOUS"
+    return {
+        "changes": [asdict(c) for c in attempts[0].changes],
+        "outcome": aggregate.value,
+        "reason": reason,
+        "attempts": len(attempts),
+        "outcomes": {outcome.value: counts[outcome] for outcome in Outcome},
+        "total_probe_seconds": math.fsum(t.duration_seconds for t in attempts),
+        "trial_indices": list(range(start, start + len(attempts))),
     }
 
 
@@ -150,6 +176,9 @@ def main(argv=None):
     p = sub.add_parser("export-pins", help="convert a supported uv lock to flat pins without running probes")
     p.add_argument("snapshot", type=Path, help="uv lock to read, regardless of filename")
     p.add_argument("-o", "--output", type=Path, required=True, metavar="FILE", help="new flat snapshot file")
+    p = sub.add_parser("explain", help="show why a uv lock includes a package")
+    p.add_argument("snapshot", type=Path, help="uv lock to inspect")
+    p.add_argument("package", help="dependency name")
     p = sub.add_parser("probe")
     p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to probe once")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
@@ -177,6 +206,13 @@ def main(argv=None):
             digest = _write_pins(args.output, snapshot.pins)
             print(f"Exported {len(snapshot.pins)} pins to {args.output}")
             print(f"Snapshot SHA-256: {digest}")
+            return 0
+        if args.mode == "explain":
+            if extra:
+                parser.error("unexpected test arguments")
+            snapshot = read_snapshot(args.snapshot, input_format="uv")
+            for path in snapshot.dependency_paths(args.package):
+                print(" -> ".join(path))
             return 0
         if args.mode == "probe":
             return _probe_one(parser, args, extra)
@@ -233,13 +269,7 @@ def main(argv=None):
             groups = []
             for start in range(0, len(result.trials), args.repeats):
                 attempts = result.trials[start:start + args.repeats]
-                outcomes = [t.outcome for t in attempts]
-                aggregate = outcomes[0] if all(o == outcomes[0] for o in outcomes) else Outcome.UNKNOWN
-                groups.append({
-                    "changes": [asdict(c) for c in attempts[0].changes],
-                    "outcome": aggregate.value,
-                    "trial_indices": list(range(start, start + len(attempts))),
-                })
+                groups.append(_repeated_candidate(attempts, start))
             report["repeated_candidates"] = groups
             report["summary"]["repeats"] = args.repeats
             report["summary"]["remaining_budget"] = args.budget - len(result.trials)

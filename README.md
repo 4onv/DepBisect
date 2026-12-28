@@ -125,9 +125,19 @@ Mixed results and any UNKNOWN observation produce aggregate UNKNOWN.
 remain, the entire new group is skipped (UNKNOWN), and no partial group
 can certify a result. Cached groups cost no additional executions.
 For example, `--repeats 3 --budget 60` permits at most 20 unique candidates.
-Use `--progress` to see each actual attempt; `--json` keeps the individual
-`trials` and adds `repeated_candidates` with aggregate `outcome` and
-zero-based `trial_indices`, plus `summary.repeats` and `remaining_budget`.
+Use `--progress` to see each actual attempt. With `--repeats` greater than 1,
+`--json` keeps the individual `trials` and adds `summary.repeats`,
+`summary.remaining_budget` and `repeated_candidates`. Each recorded group
+includes its aggregate `outcome`, zero-based `trial_indices`, number of
+`attempts`, PASS/FAIL/UNKNOWN counts in `outcomes`, and the sum of its
+trial durations in `total_probe_seconds`. The `reason` field explains the
+aggregate outcome.
+
+- `UNANIMOUS` for all PASS or all FAIL.
+- `MIXED_OUTCOMES` for both PASS and FAIL with no UNKNOWN.
+- `UNKNOWN_ATTEMPT` if any attempt returned UNKNOWN, even alongside PASS and FAIL.
+
+Groups skipped for lack of budget have no entry in `repeated_candidates`.
 This is a consistency check, not statistical proof that a test is stable.
 The single-snapshot `probe` command still runs exactly once.
 
@@ -261,6 +271,22 @@ URLs, and wheel selection are not enforced during installation. Use a trusted
 wheelhouse containing the expected artifacts. The lock parser never downloads
 or executes its URLs. An installer error or incompatible combination is UNKNOWN,
 not evidence that a package caused a regression.
+
+### Trace a dependency back to the project
+
+Run `explain` on a supported uv lock (Python 3.11+). It reads the lock locally
+without resolving, installing or running any dependency.
+
+```console
+$ python -m depbisect explain tests/fixtures/good.uv.lock idna
+depbisect-lock-example -> idna
+```
+
+For each parent that depends on the package, `explain` shows one shortest
+path from the project through that parent. Ties use alphabetical order by
+normalized name. Paths never repeat a package, even in cycles. A direct
+dependency can also appear through other parents. The command exits with
+code 0 on success and 2 for an absent dependency or invalid lock.
 
 ### Reproduce a real-package behavior change
 
