@@ -155,6 +155,25 @@ Phases that were not reached are left out, and so is `install` when a snapshot
 has no pins. The parts add up to slightly less than `duration_seconds`, which
 also covers removing the temporary directory.
 
+### Check one snapshot first
+
+Use `validate` to check that a snapshot is supported before you start a bisect.
+It only parses the file: it runs no project code, creates no environment and
+doesn't use the network.
+
+```bash
+python -m depbisect validate good.txt
+python -m depbisect validate uv.lock --json
+```
+
+It reports the format and the number of pins. For a uv lock it also reports the
+root project, the supported Python range and how many packages are direct or
+transitive. A flat snapshot doesn't record these, so they are `null` in `--json`.
+The exit code is **0 for a valid snapshot and 2 for an invalid one or a usage
+error**. Select the parser with `--input-format flat` or `--input-format uv` if
+the file name doesn't match its content. The Python that runs `validate` doesn't
+have to satisfy the range in the lock; `bisect` and `probe` check that later.
+
 ### Limit the search to selected changes
 
 Repeat `--include NAME` to vary only those changes against the good snapshot.

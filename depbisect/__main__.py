@@ -257,6 +257,33 @@ def _probe_one(parser, args, extra):
     return {Outcome.PASS: 0, Outcome.FAIL: 1, Outcome.UNKNOWN: 2}[outcome]
 
 
+def _validate_one(parser, args, extra):
+    """Parse one snapshot without executing anything or checking the running Python."""
+    if extra:
+        parser.error("unexpected test arguments")
+    snapshot, digest = read_snapshot_with_hash(args.snapshot, input_format=args.input_format)
+    roles = None
+    if snapshot.direct_dependencies is not None:
+        counts = Counter(map(snapshot.role, snapshot.pins))
+        roles = {role: counts[role] for role in ("direct", "transitive")}
+    if args.json:
+        report = {
+            "status": "VALID",
+            "snapshot_sha256": digest,
+            "snapshot": {**snapshot.metadata(), "roles": roles},
+        }
+        print(json.dumps(report, indent=2))
+    else:
+        print(f"Status: VALID | format: {snapshot.format} | packages: {len(snapshot.pins)}")
+        if snapshot.root_project is not None:
+            print(f"Root project: {snapshot.root_project} | requires-python: {snapshot.requires_python}")
+        if roles is None:
+            print(f"Roles: unknown ({snapshot.format} snapshots do not record them)")
+        else:
+            print("Roles: " + ", ".join(f"{role}={count}" for role, count in roles.items()))
+    return 0
+
+
 def _write_pins(target, pins):
     data = "".join(f"{name}=={version}\n" for name, version in sorted(pins.items())).encode("utf-8")
     # Create exclusively even if a file appeared after the candidate preflight.
@@ -366,6 +393,11 @@ def _run(argv):
     p.add_argument("--timeout", type=float, default=120)
     p.add_argument("--test", nargs="+", required=True,
                    help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
+    p = sub.add_parser("validate", help="check one snapshot without executing anything")
+    p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to check")
+    p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
+                   help="snapshot format (default: auto; .lock means uv, otherwise flat)")
+    p.add_argument("--json", action="store_true")
     extra = []
     if "--" in argv:
         split = argv.index("--")
@@ -382,6 +414,8 @@ def _run(argv):
             parser.error(str(exc))
         return 0
     try:
+        if args.mode == "validate":
+            return _validate_one(parser, args, extra)
         if args.mode == "export-pins":
             if extra:
                 parser.error("unexpected test arguments")
