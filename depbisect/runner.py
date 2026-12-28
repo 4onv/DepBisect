@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from time import monotonic
 import venv
 from .core import Outcome, apply
 
@@ -76,10 +77,12 @@ def inspect_python(path, timeout):
 class ProbeResult(tuple):
     """Keep the (outcome, reason) pair for callers that unpack or compare it."""
 
-    def __new__(cls, outcome, reason, phase, reason_code):
+    def __new__(cls, outcome, reason, phase, reason_code, phase_seconds=None):
         result = super().__new__(cls, (outcome, reason))
         result.phase = phase
         result.reason_code = reason_code
+        # How long each phase the probe reached took.
+        result.phase_seconds = {} if phase_seconds is None else phase_seconds
         return result
 
     def __getnewargs__(self):
@@ -88,6 +91,30 @@ class ProbeResult(tuple):
 
 class _SearchTimeExpired(Exception):
     pass
+
+
+class _PhaseTimer:
+    """Time consecutive phases. A phase that times out or fails keeps the time it took."""
+
+    def __init__(self):
+        self.seconds = {}
+        self._phase = None
+
+    def start(self, phase):
+        self.stop()
+        self._phase, self._started = phase, monotonic()
+        return phase
+
+    def stop(self):
+        if self._phase is not None:
+            self.seconds[self._phase] = monotonic() - self._started
+            self._phase = None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc_info):
+        self.stop()
 
 
 class Runner:
@@ -120,8 +147,13 @@ class Runner:
         return target
 
     def __call__(self, changes):
-        pins = apply(self.good, changes)
-        phase = "setup"
+        timer = _PhaseTimer()
+        result = self._probe(apply(self.good, changes), timer)
+        timer.stop()
+        return ProbeResult(*result, result.phase, result.reason_code, timer.seconds)
+
+    def _probe(self, pins, timer):
+        phase = timer.start("setup")
         budget_timeout = False
 
         def remaining():
@@ -134,7 +166,8 @@ class Runner:
 
         try:
             remaining()
-            with tempfile.TemporaryDirectory(prefix="depbisect-") as root:
+            # The timer stops before the directory is removed.
+            with tempfile.TemporaryDirectory(prefix="depbisect-") as root, timer:
                 root = pathlib.Path(root).resolve()
                 work = root / "project"
                 copy_project(self.project, work, wheelhouse=self.wheelhouse, temporary_root=root)
@@ -182,11 +215,11 @@ class Runner:
                         install += ["--no-index"]
                     if self.wheelhouse:
                         install += ["--find-links", str(self.wheelhouse)]
-                    phase = "install"
+                    phase = timer.start("install")
                     if run(install):
                         return ProbeResult(Outcome.UNKNOWN, "package installation failed",
                                            phase, "install_failed")
-                phase = "dependency_check"
+                phase = timer.start("dependency_check")
                 if run([str(python), "-m", "pip", "check"]):
                     return ProbeResult(Outcome.UNKNOWN, "dependency constraints are inconsistent",
                                        phase, "inconsistent_dependencies")
@@ -200,7 +233,7 @@ class Runner:
                     and not pathlib.Path(command[0]).anchor
                 ):
                     command[0] = str(test_cwd / command[0])
-                phase = "test"
+                phase = timer.start("test")
                 code = run(command, cwd=test_cwd)
                 if code == 0:
                     return ProbeResult(Outcome.PASS, "test exit 0", phase, "test_passed")

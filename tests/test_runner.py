@@ -2,6 +2,8 @@ import tempfile
 import unittest
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
+from time import monotonic
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from depbisect.core import Outcome
@@ -81,6 +83,52 @@ class RunnerTests(unittest.TestCase):
                         patch("depbisect.runner.subprocess.run", side_effect=results):
                     self.assertEqual(runner(()), (Outcome.UNKNOWN, f"{phase} timed out"))
 
+    def test_phase_seconds_cover_only_the_phases_that_were_reached(self):
+        ok, failed = CompletedProcess([], 0), CompletedProcess([], 1)
+        timeout = TimeoutExpired("private command", 10, output=b"private output")
+        setup = {"setup": 1}
+        install = {**setup, "install": 2}
+        check = {**install, "dependency_check": 4}
+        every = {**check, "test": 8}
+        pins, none = {"example": "1.0"}, {}
+        cases = [
+            ("pass", pins, None, [ok, ok, ok], "test exit 0", every),
+            ("fail", pins, None, [ok, ok, failed], "test exit 1", every),
+            ("test timeout", pins, None, [ok, ok, timeout], "test command timed out", every),
+            ("missing test command", pins, None, [ok, ok, FileNotFoundError()], "FileNotFoundError", every),
+            ("inconsistent", pins, None, [ok, failed], "dependency constraints are inconsistent", check),
+            ("check timeout", pins, None, [ok, timeout], "dependency check timed out", check),
+            ("install failure", pins, None, [failed], "package installation failed", install),
+            ("install timeout", pins, None, [timeout], "package installation timed out", install),
+            ("setup error", pins, PermissionError(), [], "PermissionError", setup),
+            ("no pins", none, None, [ok, ok], "test exit 0", {"setup": 1, "dependency_check": 2, "test": 4}),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            for label, snapshot, setup_error, results, reason, expected in cases:
+                # Each phase takes twice as long as the one before, with a gap of 100 between phases.
+                ticks = [t for i in range(4) for t in (100 * i, 100 * i + 2 ** i)]
+                with self.subTest(label), \
+                        patch("depbisect.runner.copy_project"), \
+                        patch("depbisect.runner.venv.EnvBuilder.create", side_effect=setup_error), \
+                        patch("depbisect.runner.subprocess.run", side_effect=results), \
+                        patch("depbisect.runner.monotonic", side_effect=ticks):
+                    result = Runner(snapshot, Path(tmp), None, ["python", "test.py"], 10)(())
+                    self.assertEqual(result[1], reason)
+                    self.assertEqual(result.phase_seconds, expected)
+                    self.assertEqual(list(result.phase_seconds), list(expected))
+
+    def test_phase_seconds_when_the_search_deadline_passes(self):
+        # The time allowance runs out while the package installation is running.
+        with tempfile.TemporaryDirectory() as tmp:
+            left = iter([9, 9, 9, 9, 9, 0])
+            deadline = SimpleNamespace(remaining=lambda: next(left))
+            with patch("depbisect.runner.copy_project"), \
+                    patch("depbisect.runner.subprocess.run", return_value=CompletedProcess([], 0)):
+                result = Runner({"example": "1.0"}, Path(tmp), None, ["python", "test.py"], 10,
+                                deadline=deadline)(())
+        self.assertEqual((result.phase, result.reason_code), ("install", "time_budget_exhausted"))
+        self.assertEqual(list(result.phase_seconds), ["setup", "install"])
+
     def test_probe_can_start_the_fresh_environment_python(self):
         with tempfile.TemporaryDirectory() as tmp:
             project = Path(tmp)
@@ -92,4 +140,10 @@ class RunnerTests(unittest.TestCase):
                 encoding="utf-8",
             )
             runner = Runner({}, project, None, ["python", "check.py"], 30)
-            self.assertEqual(runner(()), (Outcome.PASS, "test exit 0"))
+            started = monotonic()
+            result = runner(())
+            elapsed = monotonic() - started
+            self.assertEqual(result, (Outcome.PASS, "test exit 0"))
+            self.assertEqual(list(result.phase_seconds), ["setup", "dependency_check", "test"])
+            self.assertTrue(all(seconds > 0 for seconds in result.phase_seconds.values()))
+            self.assertLessEqual(sum(result.phase_seconds.values()), elapsed)

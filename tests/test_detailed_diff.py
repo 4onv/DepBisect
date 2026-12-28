@@ -178,3 +178,35 @@ class DetailedDiff(unittest.TestCase):
             {"name": "child", "before": "1", "after": "2",
              "before_role": "unknown", "after_role": "transitive"},
         ])
+
+    def test_diff_overrides_both_sides_without_uv(self):
+        output = self.compare((".lock", "lib==1\n"), (".lock", "lib==2\n"),
+                              "--good-format", "flat", "--bad-format", "flat",
+                              "--input-format", "uv", "--json")
+        self.assertEqual(json.loads(output), [{"name": "lib", "before": "1", "after": "2"}])
+
+    @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
+    def test_diff_selects_parsers_independently_for_two_lock_files(self):
+        flat = (".lock", "lib==1\n")
+        uv = (".lock", lock(["lib"], [("lib", "2", [])]))
+        self.assertIn("lib: 1 -> 2 [unknown -> direct]",
+                      self.compare(flat, uv, "--good-format", "flat", "--detailed"))
+        self.assertIn("lib: 2 -> 1 [direct -> unknown]",
+                      self.compare(uv, flat, "--input-format", "flat", "--good-format", "auto",
+                                   "--detailed"))
+        self.assertEqual(json.loads(self.compare(uv, flat, "--bad-format", "flat", "--json")),
+                         [{"name": "lib", "before": "2", "after": "1"}])
+
+    @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
+    def test_diff_invalid_override_does_not_retry_the_shared_parser(self):
+        flat = (".txt", "lib==1\n")
+        uv = (".lock", lock(["lib"], [("lib", "2", [])]))
+        for flag, fmt, message in (
+            ("--good-format", "uv", "invalid uv TOML"),
+            ("--bad-format", "flat", "expected an exact"),
+        ):
+            with self.subTest(flag=flag), contextlib.redirect_stderr(io.StringIO()) as error:
+                with self.assertRaises(SystemExit) as exc:
+                    self.compare(flat, uv, flag, fmt)
+                self.assertEqual(exc.exception.code, 2)
+                self.assertIn(message, error.getvalue())
