@@ -8,6 +8,16 @@ from typing import Callable
 
 DIST_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$")
 PIN = re.compile(r"^([A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)==([A-Za-z0-9][A-Za-z0-9.+!_-]*)$")
+# Public and local version syntax from PEP 440, including the spellings that it normalizes.
+VERSION = re.compile(r"""
+    v?
+    (?:[0-9]+!)?                                               # epoch
+    [0-9]+(?:\.[0-9]+)*                                        # release
+    (?:[-_.]?(?:alpha|a|beta|b|preview|pre|c|rc)[-_.]?[0-9]*)?  # pre-release
+    (?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?              # post-release
+    (?:[-_.]?dev[-_.]?[0-9]*)?                                 # development release
+    (?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?                        # local version
+""", re.VERBOSE | re.IGNORECASE | re.ASCII)
 def canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
@@ -25,6 +35,8 @@ def read_pins(path: Path, *, data: bytes | None = None) -> dict[str, str]:
             raise ValueError(f"{path}:{number}: expected an exact name==version pin")
         name, version = match.groups()
         name = canonical(name)
+        if not VERSION.fullmatch(version):
+            raise ValueError(f"{path}:{number}: {name} is not pinned to a valid PEP 440 version")
         if name in result:
             raise ValueError(f"{path}:{number}: duplicate package {name}")
         result[name] = version

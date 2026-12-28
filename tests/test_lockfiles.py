@@ -168,6 +168,7 @@ class UvLockTests(unittest.TestCase):
             ('{ name = "certifi" },', '{ name = "missing" },', "closure is incomplete"),
             ('{ name = "certifi" },', "", "outside the virtual root"),
             ('name = "idna"\nversion', 'name = "certifi"\nversion', "multiple entries"),
+            ('name = "idna"\nversion = "', 'name = "idna"\nversion = "1!!', "idna is not locked to a valid PEP 440 version"),
             ('version = 1', 'version = 1\n[options]\nexclude-newer = "2026-12-27"', "unsupported fields"),
         ]
         for old, new, message in cases:

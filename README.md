@@ -79,7 +79,10 @@ It is not a dependency resolver, vulnerability scanner or security sandbox.
 
 Supply two complete, platform-specific snapshots in exact `name==version`
 format. Comments are supported; ranges, URL installs, markers, extras,
-recursive includes and hashes are rejected in flat snapshots. Export pinned
+recursive includes and hashes are rejected in flat snapshots. Each version must
+be a complete [PEP 440](https://peps.python.org/pep-0440/) version: epochs,
+pre-, post- and development releases and local versions are accepted, while a
+malformed one such as `1!!2` is an error that names the file and line. Export pinned
 dependencies for the same Python version and OS from your two environments
 (or use the native uv.lock subset below). A snapshot is the
 full dependency closure, excluding the separately provided test tooling
