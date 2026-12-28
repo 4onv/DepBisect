@@ -1,5 +1,6 @@
 import contextlib
 from importlib import metadata
+from importlib.util import find_spec
 import io
 from pathlib import Path
 import subprocess
@@ -8,8 +9,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from depbisect import lockfiles
 from depbisect.__main__ import main
-from depbisect.core import read_pins
+from depbisect.core import Outcome, read_pins
 
 
 class CaptureTests(unittest.TestCase):
@@ -60,6 +62,34 @@ class CaptureTests(unittest.TestCase):
             main(["capture", "--", "extra"])
         self.assertEqual(caught.exception.code, 2)
         discover.assert_not_called()
+
+    @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
+    @unittest.skipUnless(find_spec("depbisect.summary"), "requires the saved-report module from #77")
+    def test_summarize_matching_capture_and_export_pins(self):
+        lock = Path(__file__).parent / "fixtures" / "good.uv.lock"
+        exported = self.root / "exported.txt"
+        captured = self.root / "captured.txt"
+        report = self.root / "report.json"
+        items = [self.distribution("one", "IDNA", "3.10"),
+                 self.distribution("two", "certifi", "2025.8.3")]
+
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(main(["export-pins", str(lock), "-o", str(exported)]), 0)
+        with patch.object(metadata, "distributions", return_value=items), \
+                captured.open("w", encoding="utf-8") as out, contextlib.redirect_stdout(out):
+            self.assertEqual(main(["capture"]), 0)
+        self.assertEqual(captured.read_text(), exported.read_text())
+
+        # Exercise the real report format without installing packages or running a test command.
+        with patch("depbisect.__main__.Runner") as runner, \
+                report.open("w", encoding="utf-8") as out, contextlib.redirect_stdout(out):
+            runner.return_value.return_value = (Outcome.PASS, "baseline")
+            main(["bisect", str(exported), str(captured), "--project", str(self.root),
+                  "--wheelhouse", str(self.root), "--execute", "--json", "--test", "python"])
+        summary = io.StringIO()
+        with contextlib.redirect_stdout(summary):
+            self.assertEqual(main(["summarize", str(report)]), 0)
+        self.assertIn("`NO_CHANGES`", summary.getvalue())
 
     def test_clean_interpreter(self):
         # Disable site packages and ignore PYTHONPATH. Only the source tree is visible.
