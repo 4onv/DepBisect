@@ -45,6 +45,29 @@ def _with_progress(probe, budget):
     return run
 
 
+def _pep440_changes(good, bad, changes, detailed):
+    try:
+        from packaging.version import InvalidVersion, Version
+    except ImportError:
+        raise ValueError("--pep440 needs packaging; install depbisect-cli[pep440]") from None
+
+    def versions(snapshot):
+        result = {}
+        for name, pin in snapshot.pins.items():
+            try:
+                result[name] = Version(pin)
+            except InvalidVersion:
+                raise ValueError(f"invalid PEP 440 version in {name}=={pin}") from None
+        return result
+
+    # Validate both complete inputs, including unchanged and one-sided pins.
+    before, after = versions(good), versions(bad)
+    compare_roles = detailed and good.direct_dependencies is not None and bad.direct_dependencies is not None
+    return tuple(change for change in changes
+                 if before.get(change.name) != after.get(change.name)
+                 or (compare_roles and change.before_role != change.after_role))
+
+
 def _validate_execution_args(parser, args):
     if not args.execute:
         parser.error(f"{args.mode} executes trusted code; pass --execute only after reviewing it")
@@ -104,29 +127,6 @@ def _probe_one(parser, args, extra):
         if "reproducibility_note" in report:
             print(report["reproducibility_note"])
     return {Outcome.PASS: 0, Outcome.FAIL: 1, Outcome.UNKNOWN: 2}[outcome]
-
-
-def _pep440_changes(good, bad, changes, detailed):
-    try:
-        from packaging.version import InvalidVersion, Version
-    except ImportError:
-        raise ValueError("--pep440 needs packaging; install depbisect-cli[pep440]") from None
-
-    def versions(snapshot):
-        result = {}
-        for name, pin in snapshot.pins.items():
-            try:
-                result[name] = Version(pin)
-            except InvalidVersion:
-                raise ValueError(f"invalid PEP 440 version in {name}=={pin}") from None
-        return result
-
-    # Validate both complete inputs, including unchanged and one-sided pins.
-    before, after = versions(good), versions(bad)
-    compare_roles = detailed and good.direct_dependencies is not None and bad.direct_dependencies is not None
-    return tuple(change for change in changes
-                 if before.get(change.name) != after.get(change.name)
-                 or (compare_roles and change.before_role != change.after_role))
 
 
 def main(argv=None):
