@@ -75,6 +75,8 @@ class Trial:
     outcome: Outcome
     reason: str
     duration_seconds: float
+    phase: str | None = None
+    reason_code: str | None = None
 
 @dataclass
 class Result:
@@ -109,9 +111,12 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
         outcomes = []
         for _ in range(repeats):
             started = monotonic()
-            outcome, reason = probe(key)
+            observation = probe(key)
+            outcome, reason = observation
             duration = monotonic() - started
-            trials.append(Trial(key, outcome, reason, duration))
+            trials.append(Trial(key, outcome, reason, duration,
+                                getattr(observation, "phase", None),
+                                getattr(observation, "reason_code", None)))
             outcomes.append(outcome)
         aggregate = outcomes[0] if all(o == outcomes[0] for o in outcomes) else Outcome.UNKNOWN
         cache[key] = aggregate

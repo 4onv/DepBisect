@@ -228,6 +228,25 @@ with another suffix, select the parser using `--input-format flat` or
 `--input-format uv`, respectively. Installation is offline unless `--allow-index`
 is explicitly provided; the `--execute` opt-in remains required.
 
+### Probe reason codes
+
+For automation, read `phase` and `reason_code` at the top level of
+`probe --json` or on each `trials[]` entry in `bisect --json`. The phase
+identifies where that attempt ended. For example, an install timeout gives
+`"phase": "install"` and `"reason_code": "timeout"` with outcome `UNKNOWN`.
+The human-readable `reason` and the repeated-candidate summaries are unchanged.
+
+| Phase | Reason codes |
+| --- | --- |
+| `setup` | Project copy or environment creation errors use the shared codes below. |
+| `install` | `install_failed` |
+| `dependency_check` | `inconsistent_dependencies` |
+| `test` | `test_passed`, `test_failed`, `unexpected_exit` |
+
+Any phase can also report `timeout`, `os_error` or `subprocess_error` without
+including the command, its output or exception details. Custom Python probes
+returning plain `(outcome, reason)` pairs leave both fields unset (`null`).
+
 ## Native uv.lock support (v0.2)
 
 For a supported uv lock, name it `uv.lock` or another filename ending in `.lock`.

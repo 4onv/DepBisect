@@ -56,7 +56,9 @@ class InterpreterTests(unittest.TestCase):
         python = self.root / "other python"
         runner = Runner({}, self.project, self.root, ["python", "check.py"], 10, python=python)
         with patch("subprocess.run", return_value=subprocess.CompletedProcess([], 1)) as run:
-            self.assertEqual(runner(()), (Outcome.UNKNOWN, "environment setup failed"))
+            result = runner(())
+        self.assertEqual(result, (Outcome.UNKNOWN, "environment setup failed"))
+        self.assertEqual((result.phase, result.reason_code), ("setup", "subprocess_error"))
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0][0], str(python))
         self.assertIn("venv", run.call_args.args[0])
@@ -75,6 +77,7 @@ class InterpreterTests(unittest.TestCase):
         self.assertEqual(code, 0, out.getvalue())
         report = json.loads(out.getvalue())
         self.assertEqual(report["runtime"]["python_version"], platform.python_version())
+        self.assertEqual((report["phase"], report["reason_code"]), ("test", "test_passed"))
         self.assertNotIn(sys.executable, out.getvalue())
 
     @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
