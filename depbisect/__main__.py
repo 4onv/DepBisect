@@ -10,7 +10,13 @@ from time import monotonic
 from collections import Counter
 from . import __version__
 from .core import apply, diff, isolate, Outcome
-from .lockfiles import INPUT_FORMATS, read_snapshot_with_hash, validate_pair, validate_snapshot
+from .lockfiles import (
+    INPUT_FORMATS,
+    read_snapshot,
+    read_snapshot_with_hash,
+    validate_pair,
+    validate_snapshot,
+)
 from .runner import Runner
 
 def _next_step(result):
@@ -139,6 +145,9 @@ def main(argv=None):
             p.add_argument("--timeout", type=float, default=120)
             p.add_argument("--test", nargs="+", required=True,
                            help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
+    p = sub.add_parser("explain", help="show why a uv lock includes a package")
+    p.add_argument("snapshot", type=Path, help="uv lock to inspect")
+    p.add_argument("package", help="dependency name")
     p = sub.add_parser("probe")
     p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to probe once")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
@@ -159,6 +168,13 @@ def main(argv=None):
         argv = argv[:split]
     args = parser.parse_args(argv)
     try:
+        if args.mode == "explain":
+            if extra:
+                parser.error("unexpected test arguments")
+            snapshot = read_snapshot(args.snapshot, input_format="uv")
+            for path in snapshot.dependency_paths(args.package):
+                print(" -> ".join(path))
+            return 0
         if args.mode == "probe":
             return _probe_one(parser, args, extra)
         good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
