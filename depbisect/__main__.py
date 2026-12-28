@@ -10,7 +10,7 @@ from time import monotonic
 from collections import Counter
 from . import __version__
 from .core import apply, diff, isolate, Outcome
-from .lockfiles import INPUT_FORMATS, read_snapshot_with_hash, validate_pair, validate_snapshot
+from .lockfiles import INPUT_FORMATS, read_snapshot, read_snapshot_with_hash, validate_pair, validate_snapshot
 from .runner import Runner
 
 def _next_step(result):
@@ -109,6 +109,14 @@ def _probe_one(parser, args, extra):
     return {Outcome.PASS: 0, Outcome.FAIL: 1, Outcome.UNKNOWN: 2}[outcome]
 
 
+def _write_pins(target, pins):
+    data = "".join(f"{name}=={version}\n" for name, version in sorted(pins.items())).encode("utf-8")
+    # Create exclusively even if a file appeared after the candidate preflight.
+    with target.open("xb") as stream:
+        stream.write(data)
+    return hashlib.sha256(data).hexdigest()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Isolate dependency regressions with reproducible tests.")
     parser.add_argument("--version", action="version", version=f"DepBisect {__version__}")
@@ -139,6 +147,9 @@ def main(argv=None):
             p.add_argument("--timeout", type=float, default=120)
             p.add_argument("--test", nargs="+", required=True,
                            help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
+    p = sub.add_parser("export-pins", help="convert a supported uv lock to flat pins without running probes")
+    p.add_argument("snapshot", type=Path, help="uv lock to read, regardless of filename")
+    p.add_argument("-o", "--output", type=Path, required=True, metavar="FILE", help="new flat snapshot file")
     p = sub.add_parser("probe")
     p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to probe once")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
@@ -159,6 +170,14 @@ def main(argv=None):
         argv = argv[:split]
     args = parser.parse_args(argv)
     try:
+        if args.mode == "export-pins":
+            if extra:
+                parser.error("unexpected test arguments")
+            snapshot = read_snapshot(args.snapshot, input_format="uv")
+            digest = _write_pins(args.output, snapshot.pins)
+            print(f"Exported {len(snapshot.pins)} pins to {args.output}")
+            print(f"Snapshot SHA-256: {digest}")
+            return 0
         if args.mode == "probe":
             return _probe_one(parser, args, extra)
         good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
@@ -238,17 +257,13 @@ def main(argv=None):
             )
             if observed_failure:
                 pins = apply(good, result.changes)
-                # Exclusive creation also protects against a target created
-                # while probes were running, including a dangling symlink.
-                snapshot_bytes = "".join(f"{name}=={version}\n" for name, version in sorted(pins.items())).encode("utf-8")
-                with args.write_candidate.open("xb") as stream:
-                    stream.write(snapshot_bytes)
+                digest = _write_pins(args.write_candidate, pins)
                 report["candidate_export"] = {
                     "status": "WRITTEN",
                     "package_count": len(pins),
                     "one_minimal": result.one_minimal,
                     "format": "flat-pins",
-                    "snapshot_sha256": hashlib.sha256(snapshot_bytes).hexdigest(),
+                    "snapshot_sha256": digest,
                 }
             else:
                 report["candidate_export"] = {
