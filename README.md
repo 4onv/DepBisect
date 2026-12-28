@@ -132,6 +132,13 @@ setup, installation, dependency checks and the test command. In `--json`,
 The total includes individual PASS, FAIL and UNKNOWN probes (not candidate-group outcomes). Cache hits and candidates
 skipped for lack of budget add no trials or time.
 
+`trials[].phase_seconds` (and `phase_seconds` in `probe --json`) splits that time
+into `setup` (project copy and fresh venv), `install`, `dependency_check` and
+`test`. A phase that times out or fails is included with the time it took.
+Phases that were not reached are left out, and so is `install` when a snapshot
+has no pins. The parts add up to slightly less than `duration_seconds`, which
+also covers removing the temporary directory.
+
 ### Check one snapshot first
 
 Use `validate` to check that a snapshot is supported before you start a bisect.
@@ -294,6 +301,34 @@ with another suffix, select the parser using `--input-format flat` or
 `--input-format uv`, respectively. Installation is offline unless `--allow-index`
 is explicitly provided; the `--execute` opt-in remains required.
 
+### Errors as JSON
+
+Add `--json-errors` to `diff`, `probe` or `bisect` when a script reads the
+output. Invalid input is then reported as one JSON object on stdout instead of
+the usage text on stderr:
+
+```json
+{
+  "error": {
+    "category": "path",
+    "message": "--wheelhouse must be a directory",
+    "exit_code": 2
+  }
+}
+```
+
+`category` is one of these fixed values. The wording of `message` may change.
+
+- `usage`: an option is missing, unknown, invalid or conflicts with another one.
+- `path`: a file or directory is missing, can't be read or written, or can't be
+  used for that option.
+- `snapshot`: a snapshot was read but not accepted, for example because of a
+  malformed pin or an unsupported uv lock.
+
+The exit code is 2 with or without the flag. An UNKNOWN probe and an unfinished
+bisect also exit 2, but they print a normal report without `error`. The flag
+does not change successful output, so combine it with `--json` as needed.
+
 ### Probe reason codes
 
 For automation, read `phase` and `reason_code` at the top level of
@@ -348,9 +383,18 @@ python -m depbisect diff good-requirements.lock bad-requirements.lock --input-fo
 python -m depbisect diff good-uv.txt bad-uv.txt --input-format uv
 ```
 
-An explicit choice applies to both snapshots, regardless of their suffixes.
-Invalid input is an error, not a fallback to the other parser. Use `auto` for
-mixed-format comparisons; the restriction on mixed-format bisect still applies.
+For `diff`, use `--good-format` and `--bad-format` to override `--input-format`
+on either side. For example, compare flat pins with a uv lock when both
+filenames end in `.lock`.
+
+```bash
+python -m depbisect diff requirements.lock uv.lock --good-format flat --bad-format uv
+```
+
+Each override accepts `auto`, `flat`, or `uv`. An omitted option inherits
+`--input-format`. An explicit `auto` restores filename detection for that side.
+A parse error stops the comparison without trying another format. `bisect`
+still requires two snapshots of the same format.
 
 Use `diff --detailed` to see which changes affect the project's own dependencies.
 

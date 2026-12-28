@@ -20,6 +20,25 @@ from .lockfiles import (
 from .runner import ProbeResult, Runner, inspect_python
 from .summary import summarize
 
+# Categories in --json-errors output. They are part of the interface, so don't rename them.
+_USAGE = "usage"
+_PATH = "path"
+_SNAPSHOT = "snapshot"
+
+
+class _InputError(Exception):
+    def __init__(self, parser, message, category):
+        super().__init__(message)
+        self.parser = parser
+        self.category = category
+
+
+class _Parser(argparse.ArgumentParser):
+    """Leave reporting an error to main, which knows the requested format."""
+
+    def error(self, message, category=_USAGE):
+        raise _InputError(self, message, category)
+
 
 def _package_name(value):
     if not DIST_NAME.fullmatch(value):
@@ -67,7 +86,8 @@ def _with_progress(probe, budget, deadline=None):
         observation = probe(changes)
         if deadline is not None and deadline.remaining() <= 0:
             observation = ProbeResult(Outcome.UNKNOWN, "search time budget exhausted",
-                                      getattr(observation, "phase", None), "time_budget_exhausted")
+                                      getattr(observation, "phase", None), "time_budget_exhausted",
+                                      getattr(observation, "phase_seconds", None))
         outcome, reason = observation
         print(f"{label} {outcome.value}: {reason}", file=sys.stderr, flush=True)
         return observation
@@ -81,9 +101,9 @@ def _validate_execution_args(parser, args):
     if not args.allow_index and args.wheelhouse is None:
         parser.error("provide --wheelhouse (offline) or explicitly opt into --allow-index")
     if args.wheelhouse and not args.wheelhouse.is_dir():
-        parser.error("--wheelhouse must be a directory")
+        parser.error("--wheelhouse must be a directory", _PATH)
     if not args.project.is_dir() or args.project.resolve() == Path(args.project.anchor or "/"):
-        parser.error("--project must be a dedicated project directory")
+        parser.error("--project must be a dedicated project directory", _PATH)
     invalid_timeout = not math.isfinite(args.timeout) or args.timeout <= 0
     if args.mode == "bisect" and (args.budget < 2 or invalid_timeout):
         parser.error("budget must be >= 2 and timeout must be a finite number > 0")
@@ -97,18 +117,25 @@ def _validate_execution_args(parser, args):
         parser.error("time budget must be a finite number > 0")
 
 
-def _prepare_runner(args, extra, snapshot, bad=None):
+def _prepare_runner(parser, args, extra, snapshot, bad=None):
     options = {"project_subdir": args.project_subdir}
     info = selected = None
     if args.python is not None:
         options["python"] = args.python.absolute()
-        info, selected = inspect_python(options["python"], args.timeout)
+        try:
+            info, selected = inspect_python(options["python"], args.timeout)
+        except ValueError as exc:
+            parser.error(str(exc), _PATH)
     if bad is None:
         validate_snapshot(snapshot, python_info=info)
     else:
         validate_pair(snapshot, bad, executing=True, python_info=info)
-    return Runner(snapshot.pins, args.project, args.wheelhouse, args.test + extra,
-                  args.timeout, args.allow_index, **options), selected
+    try:
+        runner = Runner(snapshot.pins, args.project, args.wheelhouse, args.test + extra,
+                        args.timeout, args.allow_index, **options)
+    except ValueError as exc:
+        parser.error(str(exc), _PATH)
+    return runner, selected
 
 
 def _runtime(args, selected):
@@ -154,7 +181,7 @@ _UV_PROJECTION_NOTE = (
 def _probe_one(parser, args, extra):
     snapshot, digest = read_snapshot_with_hash(args.snapshot, input_format=args.input_format)
     _validate_execution_args(parser, args)
-    runner, selected = _prepare_runner(args, extra, snapshot)
+    runner, selected = _prepare_runner(parser, args, extra, snapshot)
     started = monotonic()
     observation = runner(())
     outcome, reason = observation
@@ -166,6 +193,7 @@ def _probe_one(parser, args, extra):
         "reason_code": getattr(observation, "reason_code", None),
         "probes": 1,
         "duration_seconds": duration,
+        "phase_seconds": getattr(observation, "phase_seconds", {}),
         "inputs": {"snapshot_sha256": digest, "snapshot": snapshot.metadata()},
     }
     if snapshot.format == "uv":
@@ -219,7 +247,35 @@ def _write_pins(target, pins):
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="Isolate dependency regressions with reproducible tests.")
+    argv = list(sys.argv[1:] if argv is None else argv)
+    try:
+        return _run(argv)
+    except _InputError as exc:
+        # Look at the raw arguments, because parsing them may be what failed.
+        # Anything after "--" belongs to the test command.
+        own_args = argv[:argv.index("--")] if "--" in argv else argv
+        if not any(map(_is_json_errors, own_args)):
+            argparse.ArgumentParser.error(exc.parser, str(exc))
+        print(json.dumps({"error": {
+            "category": exc.category,
+            "message": str(exc),
+            "exit_code": 2,
+        }}, indent=2))
+        raise SystemExit(2) from None
+
+
+def _is_json_errors(arg):
+    # argparse also accepts a shortened option, such as --json-err.
+    return arg.startswith("--json-") and "--json-errors".startswith(arg)
+
+
+def _add_json_errors(parser):
+    parser.add_argument("--json-errors", action="store_true",
+                        help="report invalid input as a JSON object on stdout (still exits 2)")
+
+
+def _run(argv):
+    parser = _Parser(description="Isolate dependency regressions with reproducible tests.")
     parser.add_argument("--version", action="version", version=f"DepBisect {__version__}")
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("summarize", help="format a saved bisect report as Markdown")
@@ -231,7 +287,12 @@ def main(argv=None):
         p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                        help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
         p.add_argument("--json", action="store_true")
+        _add_json_errors(p)
         if name == "diff":
+            p.add_argument("--good-format", choices=INPUT_FORMATS,
+                           help="override --input-format for the known-good snapshot")
+            p.add_argument("--bad-format", choices=INPUT_FORMATS,
+                           help="override --input-format for the known-bad snapshot")
             p.add_argument("--detailed", action="store_true",
                            help="show dependency roles on each side (unknown for flat pins)")
             p.add_argument("--fail-on-changes", action="store_true",
@@ -271,6 +332,7 @@ def main(argv=None):
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
+    _add_json_errors(p)
     p.add_argument("--project", type=Path, required=True)
     p.add_argument("--project-subdir", metavar="DIR",
                    help="run the test in this relative directory of the copied project")
@@ -287,7 +349,6 @@ def main(argv=None):
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
-    argv = list(sys.argv[1:] if argv is None else argv)
     extra = []
     if "--" in argv:
         split = argv.index("--")
@@ -319,8 +380,12 @@ def main(argv=None):
                 parser.error("unexpected test arguments")
             print(summarize(args.report))
             return 0
-        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
-        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
+        good_format = bad_format = args.input_format
+        if args.mode == "diff":
+            good_format = args.good_format or args.input_format
+            bad_format = args.bad_format or args.input_format
+        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=good_format)
+        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=bad_format)
         if args.mode == "diff":
             validate_pair(good_snapshot, bad_snapshot)
         good, bad = good_snapshot.pins, bad_snapshot.pins
@@ -349,10 +414,10 @@ def main(argv=None):
         if args.write_candidate is not None:
             target = args.write_candidate
             if target.exists() or target.is_symlink():
-                parser.error("--write-candidate must name a new file; existing files are not overwritten")
+                parser.error("--write-candidate must name a new file; existing files are not overwritten", _PATH)
             if not target.parent.is_dir():
-                parser.error("--write-candidate parent directory must exist")
-        runner, selected = _prepare_runner(args, extra, good_snapshot, bad_snapshot)
+                parser.error("--write-candidate parent directory must exist", _PATH)
+        runner, selected = _prepare_runner(parser, args, extra, good_snapshot, bad_snapshot)
         # The wall-clock search begins after input/interpreter preflight.
         deadline = SearchDeadline(args.time_budget) if args.time_budget is not None else None
         deadline_options = {"deadline": deadline} if deadline is not None else {}
@@ -485,6 +550,6 @@ def main(argv=None):
                 print(report["reproducibility_note"])
         return 0 if result.status == "FOUND" else 2
     except (OSError, ValueError) as exc:
-        parser.error(str(exc))
+        parser.error(str(exc), _PATH if isinstance(exc, OSError) else _SNAPSHOT)
 if __name__ == "__main__":
     raise SystemExit(main())

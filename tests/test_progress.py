@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from depbisect.__main__ import main
 from depbisect.core import Outcome
+from depbisect.runner import ProbeResult
 
 
 class ProgressTests(unittest.TestCase):
@@ -23,7 +24,8 @@ class ProgressTests(unittest.TestCase):
             def probe(changes):
                 starts.append(stderr.getvalue().splitlines())
                 if len(changes) == 2:
-                    return Outcome.FAIL, "test exit 1"
+                    return ProbeResult(Outcome.FAIL, "test exit 1", "test", "test_failed",
+                                       {"setup": 0.125, "test": 0.25})
                 return Outcome.PASS, "test exit 0"
 
             # Leave gaps between probes so the total excludes time spent searching.
@@ -44,6 +46,9 @@ class ProgressTests(unittest.TestCase):
         self.assertEqual(report["summary"]["probes"], 4)
         self.assertEqual([t["duration_seconds"] for t in report["trials"]], [0.25, 0.5, 0.75, 1.0])
         self.assertEqual(report["summary"]["total_probe_seconds"], 2.5)
+        # A probe that returns a plain pair has no phase times.
+        self.assertEqual([t["phase_seconds"] for t in report["trials"]],
+                         [{}, {"setup": 0.125, "test": 0.25}, {}, {}])
         self.assertEqual(len(starts), 4)
         expected = []
         for i, size in enumerate((0, 2, 1, 1), 1):
