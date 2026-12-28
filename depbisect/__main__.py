@@ -9,7 +9,7 @@ import sys
 from time import monotonic
 from collections import Counter
 from . import __version__
-from .core import DIST_NAME, Outcome, apply, canonical, diff, isolate
+from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
 from .lockfiles import (
     INPUT_FORMATS,
     read_snapshot,
@@ -17,7 +17,7 @@ from .lockfiles import (
     validate_pair,
     validate_snapshot,
 )
-from .runner import Runner, inspect_python
+from .runner import ProbeResult, Runner, inspect_python
 from .summary import summarize
 
 
@@ -27,7 +27,9 @@ def _package_name(value):
     return canonical(value)
 
 
-def _next_step(result, *, scoped=False):
+def _next_step(result, *, scoped=False, time_exhausted=False):
+    if time_exhausted and result.status in ("PARTIAL", "BASELINE_NOT_PASSING", "REGRESSION_NOT_REPRODUCED"):
+        return "Search stopped at the time budget; increase --time-budget or lower --repeats. Inspect any UNKNOWN trials."
     if scoped and result.status == "REGRESSION_NOT_REPRODUCED":
         if result.boundary_evidence == "NOT_ATTEMPTED":
             return "The selected changes were not attempted. Increase --budget or lower --repeats."
@@ -53,7 +55,7 @@ def _next_step(result, *, scoped=False):
     }[result.status]
 
 
-def _with_progress(probe, budget):
+def _with_progress(probe, budget, deadline=None):
     # isolate calls the probe only for cache misses within budget.
     count = 0
 
@@ -63,6 +65,9 @@ def _with_progress(probe, budget):
         label = f"Probe {count}/{budget} (changes={len(changes)})"
         print(f"{label} started", file=sys.stderr, flush=True)
         observation = probe(changes)
+        if deadline is not None and deadline.remaining() <= 0:
+            observation = ProbeResult(Outcome.UNKNOWN, "search time budget exhausted",
+                                      getattr(observation, "phase", None), "time_budget_exhausted")
         outcome, reason = observation
         print(f"{label} {outcome.value}: {reason}", file=sys.stderr, flush=True)
         return observation
@@ -86,6 +91,10 @@ def _validate_execution_args(parser, args):
         parser.error("timeout must be a finite number > 0")
     if args.mode == "bisect" and args.repeats < 1:
         parser.error("repeats must be a positive integer")
+    if args.mode == "bisect" and args.time_budget is not None and (
+        not math.isfinite(args.time_budget) or args.time_budget <= 0
+    ):
+        parser.error("time budget must be a finite number > 0")
 
 
 def _prepare_runner(args, extra, snapshot, bad=None):
@@ -115,10 +124,12 @@ def _runtime(args, selected):
     }
 
 
-def _repeated_candidate(attempts, start):
+def _repeated_candidate(attempts, start, repeats=None):
     """Summarize the recorded trials in one complete repeat group."""
     counts = Counter(t.outcome for t in attempts)
-    if counts[Outcome.UNKNOWN]:
+    if repeats is not None and len(attempts) < repeats:
+        aggregate, reason = Outcome.UNKNOWN, "TIME_BUDGET_EXHAUSTED"
+    elif counts[Outcome.UNKNOWN]:
         aggregate, reason = Outcome.UNKNOWN, "UNKNOWN_ATTEMPT"
     elif len(counts) > 1:
         aggregate, reason = Outcome.UNKNOWN, "MIXED_OUTCOMES"
@@ -212,6 +223,10 @@ def main(argv=None):
             p.add_argument("--include", action="append", type=_package_name, metavar="NAME",
                            help="only vary this package's change (repeat for multiple packages)")
             p.add_argument("--budget", type=int, default=64)
+            p.add_argument("--time-budget", type=float, metavar="SECONDS",
+                           help="total monotonic search time allowance; subprocess timeouts are capped by time remaining")
+            p.add_argument("--find-disjoint", action="store_true",
+                           help="search residual changes for additional failing groups under the same budgets")
             p.add_argument("--repeats", type=int, default=1,
                            help="run each candidate N times; mixed/UNKNOWN results are UNKNOWN (default: 1)")
             p.add_argument("--progress", action="store_true", help="show live probe progress on stderr")
@@ -304,9 +319,22 @@ def main(argv=None):
             if not target.parent.is_dir():
                 parser.error("--write-candidate parent directory must exist")
         runner, selected = _prepare_runner(args, extra, good_snapshot, bad_snapshot)
-        probe = _with_progress(runner, args.budget) if args.progress else runner
-        result = isolate(changes, probe, args.budget, repeats=args.repeats)
+        # The wall-clock search begins after input/interpreter preflight.
+        deadline = SearchDeadline(args.time_budget) if args.time_budget is not None else None
+        deadline_options = {"deadline": deadline} if deadline is not None else {}
+        if deadline is not None:
+            runner.deadline = deadline
+        probe = _with_progress(runner, args.budget, deadline) if args.progress else runner
+        result = isolate(changes, probe, args.budget, repeats=args.repeats,
+                         find_disjoint=args.find_disjoint, **deadline_options)
+        time_exhausted = deadline is not None and deadline.remaining() <= 0
         report = asdict(result)
+        if not args.find_disjoint:
+            report.pop("disjoint_search", None)
+        else:
+            report["disjoint_search"]["note"] = (
+                "Only disjoint residuals are searched; passing residuals do not exclude other failures."
+            )
         if scope:
             report["scope"] = scope
         if args.json:
@@ -328,16 +356,20 @@ def main(argv=None):
                 trial.reason for trial in result.trials if trial.outcome.value == "UNKNOWN"
             )),
         }
+        if deadline is not None:
+            report["summary"]["time_budget_seconds"] = args.time_budget
+            report["summary"]["search_elapsed_seconds"] = deadline.elapsed()
+            report["summary"]["time_budget_exhausted"] = time_exhausted
         if args.repeats > 1:
             # Core records every execution, grouped contiguously by candidate.
             groups = []
             for start in range(0, len(result.trials), args.repeats):
                 attempts = result.trials[start:start + args.repeats]
-                groups.append(_repeated_candidate(attempts, start))
+                groups.append(_repeated_candidate(attempts, start, args.repeats))
             report["repeated_candidates"] = groups
             report["summary"]["repeats"] = args.repeats
             report["summary"]["remaining_budget"] = args.budget - len(result.trials)
-        report["next_step"] = _next_step(result, scoped=bool(scope))
+        report["next_step"] = _next_step(result, scoped=bool(scope), time_exhausted=time_exhausted)
         if args.repeats > 1 and result.status != "FOUND":
             report["next_step"] += " Inspect repeated candidate outcomes and allow sufficient budget for all repetitions."
         if good_snapshot.format == "uv":
@@ -371,6 +403,9 @@ def main(argv=None):
                   f" | probe time: {report['summary']['total_probe_seconds']:.2f}s")
             if selected:
                 print(f"Probe interpreter {selected['python_implementation']} {selected['python_version']}")
+            if deadline is not None:
+                state = "exhausted" if time_exhausted else "not exhausted"
+                print(f"Search time: {report['summary']['search_elapsed_seconds']:.2f}s / {args.time_budget:g}s ({state})")
             if result.boundary_evidence:
                 print(f"Boundary evidence: {result.boundary_evidence}")
             print(
@@ -389,6 +424,17 @@ def main(argv=None):
                 print("Removals returning UNKNOWN: " + ", ".join(result.unknown_removals))
             if result.budget_skipped_removals:
                 print("Removals skipped (budget exhausted): " + ", ".join(result.budget_skipped_removals))
+            if result.disjoint_search is not None:
+                for number, group in enumerate(result.disjoint_search.groups, 1):
+                    print(f"Group {number}: verified 1-minimal: {group.one_minimal}")
+                    for change in group.changes:
+                        print(f"  {change}")
+                    if group.unknown_removals:
+                        print(f"  UNKNOWN removals: {', '.join(group.unknown_removals)}")
+                    if group.budget_skipped_removals:
+                        print(f"  Skipped removals: {', '.join(group.budget_skipped_removals)}")
+                print(f"Disjoint search stop: {result.disjoint_search.stop_reason}")
+                print(report["disjoint_search"]["note"])
             for trial in result.trials:
                 print(f"  {trial.outcome.value:7} [{', '.join(c.name for c in trial.changes) or 'baseline'}] "
                       f"{trial.reason} ({trial.duration_seconds:.2f}s)")
