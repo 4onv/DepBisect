@@ -4,6 +4,7 @@ import os
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import venv
 from .core import Outcome, apply
@@ -81,9 +82,13 @@ class ProbeResult(tuple):
         return (*self, self.phase, self.reason_code)
 
 
+class _SearchTimeExpired(Exception):
+    pass
+
+
 class Runner:
     def __init__(self, good, project, wheelhouse, command, timeout, allow_index=False,
-                 *, project_subdir=None, python=None):
+                 *, project_subdir=None, python=None, deadline=None):
         self.python = python
         self.good = good
         self.project = project.resolve()
@@ -92,6 +97,7 @@ class Runner:
         self.timeout = timeout
         self.allow_index = allow_index
         self.project_subdir = project_subdir
+        self.deadline = deadline
         self._test_cwd(self.project)
 
     def _test_cwd(self, project):
@@ -112,11 +118,23 @@ class Runner:
     def __call__(self, changes):
         pins = apply(self.good, changes)
         phase = "setup"
+        budget_timeout = False
+
+        def remaining():
+            if self.deadline is None:
+                return None
+            time_left = self.deadline.remaining()
+            if time_left <= 0:
+                raise _SearchTimeExpired
+            return time_left
+
         try:
+            remaining()
             with tempfile.TemporaryDirectory(prefix="depbisect-") as root:
                 root = pathlib.Path(root)
                 work = root / "project"
                 copy_project(self.project, work, wheelhouse=self.wheelhouse)
+                remaining()
                 # The copy can omit directories that exist in the checkout.
                 test_cwd = self._test_cwd(work)
                 home = root / "home"
@@ -124,17 +142,29 @@ class Runner:
                 venv_dir = root / "venv"
                 env = _environment(root, home)
 
-                def run(args, *, cwd=work):
-                    return subprocess.run(args, cwd=cwd, env=env,
+                def run(args, *, cwd=work, deadline_only=False):
+                    nonlocal budget_timeout
+                    time_left = remaining()
+                    budget_timeout = time_left is not None and (deadline_only or time_left <= self.timeout)
+                    timeout = time_left if budget_timeout else self.timeout
+                    code = subprocess.run(args, cwd=cwd, env=env,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                                          timeout=self.timeout, check=False).returncode
+                                          timeout=timeout, check=False).returncode
+                    remaining()
+                    return code
 
-                # Both paths use the platform default symlink policy for relocatable interpreters.
-                if self.python is None:
+                # Preserve selected Python and its existing per-phase timeout.
+                # For the default Python, only an opt-in deadline replaces
+                # in-process EnvBuilder with bounded venv subprocess creation.
+                if self.python is None and self.deadline is None:
                     venv.EnvBuilder(with_pip=True, symlinks=os.name != "nt").create(venv_dir)
-                elif run([str(self.python), "-I", "-m", "venv", str(venv_dir)], cwd=root):
-                    return ProbeResult(Outcome.UNKNOWN, "environment setup failed",
-                                       phase, "subprocess_error")
+                else:
+                    executable = self.python if self.python is not None else sys.executable
+                    if run([str(executable), "-I", "-m", "venv",
+                            "--copies" if os.name == "nt" else "--symlinks",
+                            str(venv_dir)], cwd=root, deadline_only=self.python is None):
+                        return ProbeResult(Outcome.UNKNOWN, "environment setup failed",
+                                           phase, "subprocess_error")
                 bindir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
                 python = bindir / ("python.exe" if os.name == "nt" else "python")
                 env["PATH"] = str(bindir) + os.pathsep + os.defpath
@@ -174,7 +204,13 @@ class Runner:
                     return ProbeResult(Outcome.FAIL, "test exit 1", phase, "test_failed")
                 return ProbeResult(Outcome.UNKNOWN, f"test exit {code} (expected 0 or 1)",
                                    phase, "unexpected_exit")
+        except _SearchTimeExpired:
+            return ProbeResult(Outcome.UNKNOWN, "search time budget exhausted", phase,
+                               "time_budget_exhausted")
         except subprocess.TimeoutExpired:
+            if budget_timeout:
+                return ProbeResult(Outcome.UNKNOWN, "search time budget exhausted", phase,
+                                   "time_budget_exhausted")
             label = {"setup": "environment setup", "install": "package installation",
                      "dependency_check": "dependency check", "test": "test command"}[phase]
             return ProbeResult(Outcome.UNKNOWN, f"{label} timed out", phase, "timeout")
