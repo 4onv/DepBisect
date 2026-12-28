@@ -90,3 +90,58 @@ class RepeatedProbes(unittest.TestCase):
             self.assertEqual([g['outcome'] for g in report['repeated_candidates']], ['PASS', 'UNKNOWN'])
             self.assertEqual([g['trial_indices'] for g in report['repeated_candidates']], [[0, 1], [2, 3]])
             self.assertEqual(len(error.getvalue().splitlines()), 8)
+
+    def _repeat_report(self, outcomes, budget):
+        # Separate probes by gaps that must not count towards a candidate's time.
+        ticks = [
+            t for i in range(len(outcomes)) for t in (10 * i, 10 * i + (i + 1) / 4)
+        ]
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as directory:
+            good, bad = Path(directory) / "good.txt", Path(directory) / "bad.txt"
+            good.write_text("a==1\nb==1\n")
+            bad.write_text("a==2\nb==2\n")
+            with (
+                patch("depbisect.core.monotonic", side_effect=ticks),
+                patch("depbisect.__main__.Runner") as runner,
+                contextlib.redirect_stdout(output),
+            ):
+                runner.return_value.side_effect = [(o, "test") for o in outcomes]
+                args = ["bisect", str(good), str(bad), "--project", directory]
+                args += ["--wheelhouse", directory, "--execute", "--json"]
+                args += ["--repeats", "3", "--budget", str(budget), "--test", "python"]
+                main(args)
+        return json.loads(output.getvalue())
+
+    def test_cli_explains_repeated_outcomes(self):
+        passed, failed, unknown = Outcome.PASS, Outcome.FAIL, Outcome.UNKNOWN
+        outcomes = [passed] * 3 + [failed] * 3
+        outcomes += [passed, failed, passed]
+        outcomes += [passed, failed, unknown]
+        report = self._repeat_report(outcomes, budget=12)
+        groups = report["repeated_candidates"]
+        expected = [
+            ("PASS", "UNANIMOUS", {"PASS": 3, "FAIL": 0, "UNKNOWN": 0}, 1.5),
+            ("FAIL", "UNANIMOUS", {"PASS": 0, "FAIL": 3, "UNKNOWN": 0}, 3.75),
+            ("UNKNOWN", "MIXED_OUTCOMES", {"PASS": 2, "FAIL": 1, "UNKNOWN": 0}, 6),
+            ("UNKNOWN", "UNKNOWN_ATTEMPT", {"PASS": 1, "FAIL": 1, "UNKNOWN": 1}, 8.25),
+        ]
+        for group, evidence in zip(groups, expected, strict=True):
+            outcome, reason, counts, seconds = evidence
+            self.assertEqual(group["outcome"], outcome)
+            self.assertEqual(group["reason"], reason)
+            self.assertEqual(group["attempts"], 3)
+            self.assertEqual(group["outcomes"], counts)
+            self.assertEqual(group["total_probe_seconds"], seconds)
+
+    def test_cli_distinguishes_skipped_groups_from_unknown_attempts(self):
+        self.assertEqual(self._repeat_report([], budget=2)["repeated_candidates"], [])
+        observed = self._repeat_report([Outcome.UNKNOWN] * 3, budget=3)
+        (group,) = observed["repeated_candidates"]
+        self.assertEqual(group["reason"], "UNKNOWN_ATTEMPT")
+        self.assertEqual(group["outcomes"]["UNKNOWN"], 3)
+
+        report = self._repeat_report([Outcome.PASS] * 3 + [Outcome.FAIL] * 3, budget=8)
+        self.assertEqual(report["budget_skipped_removals"], ["a", "b"])
+        self.assertEqual(len(report["repeated_candidates"]), 2)
+        self.assertEqual(report["summary"]["remaining_budget"], 2)

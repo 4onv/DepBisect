@@ -74,6 +74,26 @@ def _runtime(args):
     }
 
 
+def _repeated_candidate(attempts, start):
+    """Summarize the recorded trials in one complete repeat group."""
+    counts = Counter(t.outcome for t in attempts)
+    if counts[Outcome.UNKNOWN]:
+        aggregate, reason = Outcome.UNKNOWN, "UNKNOWN_ATTEMPT"
+    elif len(counts) > 1:
+        aggregate, reason = Outcome.UNKNOWN, "MIXED_OUTCOMES"
+    else:
+        aggregate, reason = attempts[0].outcome, "UNANIMOUS"
+    return {
+        "changes": [asdict(c) for c in attempts[0].changes],
+        "outcome": aggregate.value,
+        "reason": reason,
+        "attempts": len(attempts),
+        "outcomes": {outcome.value: counts[outcome] for outcome in Outcome},
+        "total_probe_seconds": math.fsum(t.duration_seconds for t in attempts),
+        "trial_indices": list(range(start, start + len(attempts))),
+    }
+
+
 _UV_PROJECTION_NOTE = (
     "The uv locks are projected to package name/version pins, not uv sync or hash-verified installs."
 )
@@ -211,13 +231,7 @@ def main(argv=None):
             groups = []
             for start in range(0, len(result.trials), args.repeats):
                 attempts = result.trials[start:start + args.repeats]
-                outcomes = [t.outcome for t in attempts]
-                aggregate = outcomes[0] if all(o == outcomes[0] for o in outcomes) else Outcome.UNKNOWN
-                groups.append({
-                    "changes": [asdict(c) for c in attempts[0].changes],
-                    "outcome": aggregate.value,
-                    "trial_indices": list(range(start, start + len(attempts))),
-                })
+                groups.append(_repeated_candidate(attempts, start))
             report["repeated_candidates"] = groups
             report["summary"]["repeats"] = args.repeats
             report["summary"]["remaining_budget"] = args.budget - len(result.trials)
