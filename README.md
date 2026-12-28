@@ -393,6 +393,15 @@ Each override accepts `auto`, `flat`, or `uv`. An omitted option inherits
 A parse error stops the comparison without trying another format. `bisect`
 still requires two snapshots of the same format.
 
+By default, `diff` compares the exact version strings. To treat equivalent
+PEP 440 versions such as `1.0` and `1.0.0` as equal, install the optional
+extra with `python -m pip install 'depbisect-cli[pep440]'` and run
+`python -m depbisect diff good.txt bad.txt --pep440`. This validates every
+pin in both snapshots. Unsupported versions stop the comparison with exit 2.
+Distinct local labels and prereleases still count as changes, and the output
+preserves the original spelling. Role changes remain visible with `--detailed`.
+This option applies only to `diff`.
+
 Use `diff --detailed` to see which changes affect the project's own dependencies.
 
 ```bash

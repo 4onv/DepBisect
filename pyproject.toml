@@ -12,6 +12,9 @@ license = "MIT"
 license-files = ["LICENSE"]
 dependencies = []
 
+[project.optional-dependencies]
+pep440 = ["packaging>=23"]
+
 [project.urls]
 Homepage = "https://github.com/DoneitP1/DepBisect"
 Issues = "https://github.com/DoneitP1/DepBisect/issues"
