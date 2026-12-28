@@ -630,6 +630,25 @@ run trust-bound workloads.
 python -m unittest discover -s tests -v
 ```
 
+The full test suite and offline demo run on Linux (Python 3.10 and 3.12).
+A separate Windows/macOS smoke matrix on Python 3.12 runs the path and fresh
+venv CLI checks, followed by the same bundled offline bisect using generated
+pure-Python wheels. To reproduce that narrow check locally:
+
+```bash
+python -m unittest discover -s tests -p test_platform_smoke.py -v
+python demo/make_wheels.py
+python -m depbisect bisect demo/good.txt demo/bad.txt --project demo/project --wheelhouse demo/wheelhouse --execute --test python test_regression.py
+```
+
+Windows uses `Scripts/python.exe` inside a copied venv; macOS and Linux use
+`bin/python` with symlinks. The smoke test exercises spaces in paths and
+the CLI's explicit interpreter selection without executing a shell. The
+bundled demo uses local pure-Python wheels only; native wheel compatibility,
+arbitrary shell commands and the full suite on every platform are outside
+this narrow matrix. Report any platform-specific failures with their runner
+OS, Python version and reproducible steps so they can be fixed separately.
+
 Next steps include environment-aware lock resolution, stronger artifact hash
 verification, repeat/flakiness detection, resumable caches and container execution.
 

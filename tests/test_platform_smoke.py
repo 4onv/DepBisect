@@ -1,0 +1,60 @@
+"""A portable subprocess CLI smoke test, using only a trusted local fixture."""
+import json
+from pathlib import Path
+import platform
+import subprocess
+import sys
+import tempfile
+import unittest
+
+
+class PlatformSmoke(unittest.TestCase):
+    def test_probe_with_spaces_and_selected_interpreter(self):
+        with tempfile.TemporaryDirectory(prefix="depbisect smoke ") as directory:
+            root = Path(directory)
+            project = root / "sample project"
+            package = project / "nested app"
+            wheelhouse = project / "local wheels"
+            package.mkdir(parents=True)
+            wheelhouse.mkdir()
+            snapshot = root / "empty pins.txt"
+            snapshot.write_text("", encoding="utf-8")
+            original = project / "original.txt"
+            original.write_text("original", encoding="utf-8")
+            script = package / "check environment.py"
+            script.write_text(
+                "import os, sys\n"
+                "from pathlib import Path\n"
+                "assert sys.prefix != sys.base_prefix\n"
+                "assert Path(sys.prefix).samefile(os.environ['VIRTUAL_ENV'])\n"
+                "assert Path.cwd().name == 'nested app'\n"
+                "assert Path('../original.txt').read_text() == 'original'\n"
+                "assert not Path('../local wheels').exists()\n"
+                "Path('../original.txt').write_text('changed inside the copy')\n",
+                encoding="utf-8",
+            )
+            command = [
+                sys.executable, "-m", "depbisect", "probe", str(snapshot),
+                "--project", str(project), "--project-subdir", "nested app",
+                "--wheelhouse", str(wheelhouse), "--python", sys.executable,
+                "--execute", "--json", "--timeout", "120",
+                "--test", "python", script.name,
+            ]
+            result = subprocess.run(
+                command,
+                cwd=Path(__file__).resolve().parents[1],
+                text=True, capture_output=True, timeout=180, check=False,
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(report["status"], "PASS")
+            self.assertEqual(report["reason_code"], "test_passed")
+            self.assertEqual(report["runtime"]["python_version"], platform.python_version())
+            self.assertEqual(report["runtime"]["os"], platform.system())
+            self.assertEqual(report["runtime"]["index_mode"], "offline")
+            self.assertEqual(report["probes"], 1)
+            self.assertEqual(original.read_text(encoding="utf-8"), "original")
+
+
+if __name__ == "__main__":
+    unittest.main()
