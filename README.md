@@ -100,6 +100,13 @@ project-level configuration. Installation and dependency checks stay at the
 copied root. The path must be relative and resolve to a directory inside
 the copy. Missing and excluded directories are rejected.
 
+By default, the Python running DepBisect creates each fresh virtual
+environment. To test another installed version, pass a trusted executable
+path such as `--python /opt/python3.12/bin/python` before `--test` on
+`probe` or `bisect`. Use `--test python` to run the environment's Python.
+DepBisect checks the executable after `--execute` and reports the selected
+runtime in `--json`. It never downloads Python or searches `PATH` for it.
+
 For both `bisect` and `probe`, pip reads `--wheelhouse` from its original path.
 If that directory is inside `--project`, each temporary project copy skips
 just that subtree. Other directories with the same name are copied as usual.
@@ -154,6 +161,23 @@ Mixed results and any UNKNOWN observation produce aggregate UNKNOWN.
 remain, the entire new group is skipped (UNKNOWN), and no partial group
 can certify a result. Cached groups cost no additional executions.
 For example, `--repeats 3 --budget 60` permits at most 20 unique candidates.
+Add `--time-budget SECONDS` to `bisect` to bound the whole search with a
+finite, positive monotonic wall-clock allowance. The clock starts after input
+validation and any selected-interpreter preflight. It includes the baseline,
+repeated probes, environment preparation, installation and test execution.
+Each subprocess timeout is capped at the remaining allowance (venv creation is
+also bounded); no further phase or probe starts once the allowance has expired.
+A filesystem operation, process launch or cleanup already underway may finish
+after the deadline, so the limit is not a hard real-time process kill.
+An interrupted attempt is UNKNOWN; any incomplete repeat group is UNKNOWN,
+even if every recorded attempt passed or failed. The probe-count budget still
+reserves complete repeat groups. Cached observations remain available, while
+untested removals cannot establish minimality. JSON includes
+`summary.time_budget_seconds`, `summary.search_elapsed_seconds` and
+`summary.time_budget_exhausted` only when this option is enabled.
+For example, `--time-budget 30 --budget 64 --repeats 2` allows
+up to 64 attempts, stopping new work at 30 seconds.
+
 Use `--progress` to see each actual attempt. With `--repeats` greater than 1,
 `--json` keeps the individual `trials` and adds `summary.repeats`,
 `summary.remaining_budget` and `repeated_candidates`. Each recorded group
@@ -167,8 +191,38 @@ aggregate outcome.
 - `UNKNOWN_ATTEMPT` if any attempt returned UNKNOWN, even alongside PASS and FAIL.
 
 Groups skipped for lack of budget have no entry in `repeated_candidates`.
+
 This is a consistency check, not statistical proof that a test is stable.
 The single-snapshot `probe` command still runs exactly once.
+
+### Additional disjoint failure groups
+
+Pass `--find-disjoint` to bisect to search for additional independent
+regressions after verifying the first locally 1-minimal failing group:
+
+```bash
+python -m depbisect bisect good.txt bad.txt --project ./my-test-project --wheelhouse ./trusted-wheels --execute --find-disjoint --budget 64 --json --test python test_regression.py
+```
+
+Each group is tested against the original known-good snapshot, not against
+previously found groups. The verified group's changes are removed from the
+remaining search; the residual must itself fail before it is reduced. All
+groups share the same total probe and optional wall-clock time budgets, as well
+as cached candidate outcomes,
+including `--repeats`. A failing but unverified group is reported as such
+and stops the search. A passing residual, UNKNOWN outcome, exhausted budget
+or empty residual also stops it. If the shared time budget expires, the
+stop reason is `TIME_BUDGET_EXHAUSTED`; previously verified groups retain
+their evidence, but incomplete groups cannot become 1-minimal. In particular, a passing residual does not
+prove that every subset of it passes. Overlapping groups and hidden failures
+are not exhaustively searched.
+
+The optional JSON `disjoint_search` section lists groups (including the
+first), their `one_minimal` flags and unknown/skipped removals, remaining
+changes (excluding verified groups), and the stop reason. The existing
+top-level status, candidate, exit code and optional `--write-candidate`
+export still refer to the first group. The overall trial list and summary
+include the residual search.
 
 Add `--progress` to `bisect` to see each probe start and finish on stderr.
 Each line shows the probe number, budget and candidate size. The completion
@@ -220,6 +274,25 @@ uv snapshot limits apply. For a flat snapshot named `.lock` or uv content
 with another suffix, select the parser using `--input-format flat` or
 `--input-format uv`, respectively. Installation is offline unless `--allow-index`
 is explicitly provided; the `--execute` opt-in remains required.
+
+### Probe reason codes
+
+For automation, read `phase` and `reason_code` at the top level of
+`probe --json` or on each `trials[]` entry in `bisect --json`. The phase
+identifies where that attempt ended. For example, an install timeout gives
+`"phase": "install"` and `"reason_code": "timeout"` with outcome `UNKNOWN`.
+The human-readable `reason` and the repeated-candidate summaries are unchanged.
+
+| Phase | Reason codes |
+| --- | --- |
+| `setup` | Project copy or environment creation errors use the shared codes below. |
+| `install` | `install_failed` |
+| `dependency_check` | `inconsistent_dependencies` |
+| `test` | `test_passed`, `test_failed`, `unexpected_exit` |
+
+Any phase can also report `timeout`, `os_error` or `subprocess_error` without
+including the command, its output or exception details. Custom Python probes
+returning plain `(outcome, reason)` pairs leave both fields unset (`null`).
 
 ## Native uv.lock support (v0.2)
 
@@ -301,8 +374,9 @@ markers, extras, dependency groups, editable/workspace packages, alternative
 indexes, git/local/URL sources, and unknown lock features are rejected instead
 of guessed. Export a flat platform-specific dependency closure in these cases.
 Use the same project and Python range for both locks; mixed formats can be
-compared with `diff` but cannot be executed by `bisect`. Running Python must
-satisfy the lock range.
+compared with `diff` but cannot be executed by `bisect`. The probe interpreter must
+satisfy the lock range. DepBisect itself still needs Python 3.11+ to read
+uv locks, even if `--python` selects an older version for the tests.
 
 This is a **name/version projection**, not `uv sync`: uv artifact hashes, source
 URLs, and wheel selection are not enforced during installation. Use a trusted

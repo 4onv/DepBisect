@@ -49,8 +49,14 @@ def _attempts(trials, summary):
         if type(total) is not int or total != counts[outcome]:
             raise ValueError
     repeats = summary.get("repeats", 1)
-    if type(repeats) is not int or repeats < 1 or attempts % repeats:
+    if type(repeats) is not int or repeats < 1:
         raise ValueError
+    if attempts % repeats:
+        if summary.get("time_budget_exhausted") is not True:
+            raise ValueError
+        incomplete = trials[-(attempts % repeats):]
+        if any(t["changes"] != incomplete[0]["changes"] for t in incomplete):
+            raise ValueError
     totals = ", ".join(f"{o.value} {counts[o]}" for o in Outcome)
     unit = "attempt" if attempts == 1 else "attempts"
     return f"{attempts} {unit} ({totals})", repeats
@@ -101,6 +107,8 @@ def _markdown(report):
         checks = [f"- UNKNOWN without `{name}`" for name in sorted(unknown)]
         checks += [f"- Budget exhausted before removing `{n}`" for n in sorted(skipped)]
         lines.append("\n".join(checks))
+    if summary.get("time_budget_exhausted") is True:
+        lines.append("Search time budget exhausted; incomplete repeat groups are UNKNOWN.")
     if repeats > 1:
         lines.append(
             f"Requested {repeats} attempts per candidate. "

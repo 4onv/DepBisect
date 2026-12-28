@@ -192,7 +192,8 @@ class UvLockTests(unittest.TestCase):
             with self.assertRaises(SystemExit) as error, contextlib.redirect_stderr(stderr):
                 main(["export-pins", str(GOOD), "-o", str(target)])
             self.assertEqual(error.exception.code, 2)
-            self.assertIn(str(target), stderr.getvalue())
+            # OSError uses repr for the filename, including escaped Windows separators.
+            self.assertIn(repr(str(target)), stderr.getvalue())
             self.assertEqual(target.read_bytes(), b"keep me")
 
     def test_reject_unsafe_or_ambiguous_lock(self):
