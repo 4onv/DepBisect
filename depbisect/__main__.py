@@ -176,13 +176,13 @@ def main(argv=None):
         argv = argv[:split]
     args = parser.parse_args(argv)
     try:
+        if args.mode == "probe":
+            return _probe_one(parser, args, extra)
         if args.mode == "capture":
             if extra:
                 parser.error("unexpected arguments after --")
             _capture()
             return 0
-        if args.mode == "probe":
-            return _probe_one(parser, args, extra)
         good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
         bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
         validate_pair(good_snapshot, bad_snapshot, executing=args.mode == "bisect")
