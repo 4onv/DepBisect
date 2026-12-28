@@ -12,13 +12,14 @@ from . import __version__
 from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
 from .lockfiles import (
     INPUT_FORMATS,
-    read_snapshot,
+    _decode_snapshot,
     read_snapshot_with_hash,
     validate_pair,
     validate_snapshot,
 )
-from .runner import ProbeResult, Runner, inspect_python
+from .runner import ExitCodePolicy, ProbeResult, Runner, inspect_python
 from .summary import summarize
+from .reports import REPORT_VERSION, envelope
 
 # Categories in --json-errors output. They are part of the interface, so don't rename them.
 _USAGE = "usage"
@@ -44,6 +45,38 @@ def _package_name(value):
     if not DIST_NAME.fullmatch(value):
         raise argparse.ArgumentTypeError("expected a package name")
     return canonical(value)
+
+
+def _load_cli_snapshot(parser, argument, input_format):
+    # Keep the spelling of the CLI argument until this point: './-' is a file.
+    if argument == "-":
+        if input_format == "auto":
+            parser.error("stdin snapshots need an explicit flat or uv input format")
+        stream = getattr(sys.stdin, "buffer", None)
+        if stream is None:
+            parser.error("standard input is unavailable", _PATH)
+        return _decode_snapshot(stream.read(), Path("<stdin>"), input_format)
+    return read_snapshot_with_hash(Path(argument), input_format=input_format)
+
+
+def _parse_codes(text):
+    items = text.split(",")
+    if not all(item.isascii() and item.isdecimal() and len(item) <= 3
+               and int(item) <= 255 for item in items):
+        raise argparse.ArgumentTypeError("enter comma-separated integers from 0 to 255")
+    return tuple(map(int, items))
+
+
+def _add_exit_options(parser):
+    parser.add_argument("--pass-codes", type=_parse_codes, default=None, metavar="CODES",
+                        help="replace passing test exit code set (default 0)")
+    parser.add_argument("--fail-codes", type=_parse_codes, default=None, metavar="CODES",
+                        help="replace failing test exit code set (default 1)")
+
+
+def _exit_policy(args):
+    return ExitCodePolicy(args.pass_codes if args.pass_codes is not None else (0,),
+                          args.fail_codes if args.fail_codes is not None else (1,))
 
 
 def _next_step(result, *, scoped=False, time_exhausted=False):
@@ -127,6 +160,10 @@ def _validate_execution_args(parser, args):
         parser.error("--wheelhouse must be a directory", _PATH)
     if not args.project.is_dir() or args.project.resolve() == Path(args.project.anchor or "/"):
         parser.error("--project must be a dedicated project directory", _PATH)
+    try:
+        _exit_policy(args)
+    except ValueError as exc:
+        parser.error(str(exc))
     invalid_timeout = not math.isfinite(args.timeout) or args.timeout <= 0
     if args.mode == "bisect" and (args.budget < 2 or invalid_timeout):
         parser.error("budget must be >= 2 and timeout must be a finite number > 0")
@@ -142,6 +179,10 @@ def _validate_execution_args(parser, args):
 
 def _prepare_runner(parser, args, extra, snapshot, bad=None):
     options = {"project_subdir": args.project_subdir}
+    if args.exclude_dir:
+        options["exclude_dirs"] = args.exclude_dir
+    if args.pass_codes is not None or args.fail_codes is not None:
+        options["exit_policy"] = _exit_policy(args)
     info = selected = None
     if args.python is not None:
         options["python"] = args.python.absolute()
@@ -171,6 +212,8 @@ def _runtime(args, selected):
             "architecture": platform.machine(),
         }),
         "index_mode": "allow-index" if args.allow_index else "offline",
+        **(_exit_policy(args).metadata()
+           if args.pass_codes is not None or args.fail_codes is not None else {}),
     }
 
 
@@ -225,7 +268,7 @@ def _capture():
 
 
 def _probe_one(parser, args, extra):
-    snapshot, digest = read_snapshot_with_hash(args.snapshot, input_format=args.input_format)
+    snapshot, digest = _load_cli_snapshot(parser, args.snapshot, args.input_format)
     _validate_execution_args(parser, args)
     runner, selected = _prepare_runner(parser, args, extra, snapshot)
     started = monotonic()
@@ -246,7 +289,7 @@ def _probe_one(parser, args, extra):
         report["reproducibility_note"] = _UV_PROJECTION_NOTE
     if args.json:
         report["runtime"] = _runtime(args, selected)
-        print(json.dumps(report, indent=2))
+        _emit_report(args, report)
     else:
         print(f"Status: {outcome.value} | probes: 1 | probe time: {duration:.2f}s")
         print(f"Reason: {reason}")
@@ -261,7 +304,7 @@ def _validate_one(parser, args, extra):
     """Parse one snapshot without executing anything or checking the running Python."""
     if extra:
         parser.error("unexpected test arguments")
-    snapshot, digest = read_snapshot_with_hash(args.snapshot, input_format=args.input_format)
+    snapshot, digest = _load_cli_snapshot(parser, args.snapshot, args.input_format)
     roles = None
     if snapshot.direct_dependencies is not None:
         counts = Counter(map(snapshot.role, snapshot.pins))
@@ -282,6 +325,36 @@ def _validate_one(parser, args, extra):
         else:
             print("Roles: " + ", ".join(f"{role}={count}" for role, count in roles.items()))
     return 0
+
+
+def _check_wheelhouse(parser, args, extra):
+    from .wheelhouse import inventory
+
+    if extra:
+        parser.error("unexpected arguments after --")
+    if not args.wheelhouse.is_dir():
+        parser.error("--wheelhouse must be a directory", _PATH)
+    good_format = args.good_format or args.input_format
+    bad_format = args.bad_format or args.input_format
+    if args.good == args.bad == "-":
+        parser.error("only one snapshot may come from stdin")
+    if ((args.good == "-" and good_format == "auto") or
+            (args.bad == "-" and bad_format == "auto")):
+        parser.error("stdin snapshots need an explicit flat or uv input format")
+    good, _ = _load_cli_snapshot(parser, args.good, good_format)
+    bad, _ = _load_cli_snapshot(parser, args.bad, bad_format)
+    validate_pair(good, bad)
+    report = inventory(good.pins, bad.pins, args.wheelhouse)
+    if args.json:
+        print(json.dumps(report, indent=2))
+    else:
+        print(report["note"])
+        print(f"Required: {len(report['required'])}; missing: {len(report['missing'])}")
+        for entry in report["missing"]:
+            print(f"{entry['name']}=={entry['version']} ({', '.join(entry['snapshots'])})")
+        if report["ignored_wheel_filenames"]:
+            print(f"Ignored wheel filenames: {len(report['ignored_wheel_filenames'])}")
+    return 1 if report["missing"] else 0
 
 
 def _write_pins(target, pins):
@@ -315,6 +388,17 @@ def _is_json_errors(arg):
     return arg.startswith("--json-") and "--json-errors".startswith(arg)
 
 
+def _report_options(parser):
+    parser.add_argument("--report-version", type=int, choices=(REPORT_VERSION,),
+                        help="wrap --json output in the selected report format version")
+
+
+def _emit_report(args, payload):
+    if args.report_version is not None:
+        payload = envelope(args.mode, payload, version=args.report_version)
+    print(json.dumps(payload, indent=2))
+
+
 def _add_json_errors(parser):
     parser.add_argument("--json-errors", action="store_true",
                         help="report invalid input as a JSON object on stdout (still exits 2)")
@@ -325,11 +409,11 @@ def _run(argv):
     parser.add_argument("--version", action="version", version=f"DepBisect {__version__}")
     sub = parser.add_subparsers(dest="mode", required=True)
     p = sub.add_parser("summarize", help="format a saved bisect report as Markdown")
-    p.add_argument("report", type=Path, help="JSON file from bisect --json")
+    p.add_argument("report", type=Path, help="JSON file from bisect --json (plain or versioned)")
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
-        p.add_argument("good", type=Path, help="known-good flat pins or .lock (uv) snapshot")
-        p.add_argument("bad", type=Path, help="known-bad flat pins or .lock (uv) snapshot")
+        p.add_argument("good", help="known-good flat pins or .lock (uv) snapshot; use - for stdin")
+        p.add_argument("bad", help="known-bad flat pins or .lock (uv) snapshot; use - for stdin")
         if name == "diff":
             p.add_argument("--pep440", action="store_true",
                            help="compare versions using PEP 440 equivalence (requires packaging)")
@@ -337,6 +421,7 @@ def _run(argv):
                        help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
         p.add_argument("--json", action="store_true")
         _add_json_errors(p)
+        _report_options(p)
         if name == "diff":
             p.add_argument("--good-format", choices=INPUT_FORMATS,
                            help="override --input-format for the known-good snapshot")
@@ -350,6 +435,8 @@ def _run(argv):
             p.add_argument("--project", type=Path, required=True)
             p.add_argument("--project-subdir", metavar="DIR",
                            help="run the test in this relative directory of the copied project")
+            p.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
+                           help="skip this project-relative directory when copying (repeatable)")
             p.add_argument("--python", type=Path, metavar="PATH",
                            help="trusted local Python executable for fresh probe environments")
             p.add_argument("--wheelhouse", type=Path)
@@ -368,33 +455,47 @@ def _run(argv):
                            help="run each candidate N times; mixed/UNKNOWN results are UNKNOWN (default: 1)")
             p.add_argument("--progress", action="store_true", help="show live probe progress on stderr")
             p.add_argument("--timeout", type=float, default=120)
+            _add_exit_options(p)
             p.add_argument("--test", nargs="+", required=True,
                            help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
     p = sub.add_parser("export-pins", help="convert a supported uv lock to flat pins without running probes")
-    p.add_argument("snapshot", type=Path, help="uv lock to read, regardless of filename")
+    p.add_argument("snapshot", help="uv lock to read, regardless of filename; use - for stdin")
     p.add_argument("-o", "--output", type=Path, required=True, metavar="FILE", help="new flat snapshot file")
     p = sub.add_parser("explain", help="show why a uv lock includes a package")
-    p.add_argument("snapshot", type=Path, help="uv lock to inspect")
+    p.add_argument("snapshot", help="uv lock to inspect; use - for stdin")
     p.add_argument("package", help="dependency name")
     p = sub.add_parser("probe")
-    p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to probe once")
+    p.add_argument("snapshot", help="flat pins or uv snapshot to probe once; use - for stdin")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
     _add_json_errors(p)
+    _report_options(p)
     p.add_argument("--project", type=Path, required=True)
     p.add_argument("--project-subdir", metavar="DIR",
                    help="run the test in this relative directory of the copied project")
+    p.add_argument("--exclude-dir", action="append", default=[], metavar="DIR",
+                   help="skip this project-relative directory when copying (repeatable)")
     p.add_argument("--python", type=Path, metavar="PATH",
                    help="trusted local Python executable for fresh probe environments")
     p.add_argument("--wheelhouse", type=Path)
     p.add_argument("--allow-index", action="store_true")
     p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
     p.add_argument("--timeout", type=float, default=120)
+    _add_exit_options(p)
     p.add_argument("--test", nargs="+", required=True,
                    help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
+    p = sub.add_parser("check-wheelhouse", help="list required wheel filenames missing from a local wheelhouse")
+    p.add_argument("good", help="known-good snapshot; use - for stdin")
+    p.add_argument("bad", help="known-bad snapshot; use - for stdin")
+    p.add_argument("--wheelhouse", type=Path, required=True)
+    p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto")
+    p.add_argument("--good-format", choices=INPUT_FORMATS)
+    p.add_argument("--bad-format", choices=INPUT_FORMATS)
+    p.add_argument("--json", action="store_true")
+    _add_json_errors(p)
     p = sub.add_parser("validate", help="check one snapshot without executing anything")
-    p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to check")
+    p.add_argument("snapshot", help="flat pins or uv snapshot to check; use - for stdin")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
@@ -405,6 +506,8 @@ def _run(argv):
         argv = argv[:split]
     sub.add_parser("capture", help="write installed distributions as flat pins to stdout")
     args = parser.parse_args(argv)
+    if getattr(args, "report_version", None) is not None and not args.json:
+        parser.error("--report-version requires --json")
     if args.mode == "capture":
         if extra:
             parser.error("unexpected arguments after --")
@@ -414,12 +517,14 @@ def _run(argv):
             parser.error(str(exc))
         return 0
     try:
+        if args.mode == "check-wheelhouse":
+            return _check_wheelhouse(parser, args, extra)
         if args.mode == "validate":
             return _validate_one(parser, args, extra)
         if args.mode == "export-pins":
             if extra:
                 parser.error("unexpected test arguments")
-            snapshot = read_snapshot(args.snapshot, input_format="uv")
+            snapshot, _ = _load_cli_snapshot(parser, args.snapshot, "uv")
             digest = _write_pins(args.output, snapshot.pins)
             print(f"Exported {len(snapshot.pins)} pins to {args.output}")
             print(f"Snapshot SHA-256: {digest}")
@@ -427,7 +532,7 @@ def _run(argv):
         if args.mode == "explain":
             if extra:
                 parser.error("unexpected test arguments")
-            snapshot = read_snapshot(args.snapshot, input_format="uv")
+            snapshot, _ = _load_cli_snapshot(parser, args.snapshot, "uv")
             for path in snapshot.dependency_paths(args.package):
                 print(" -> ".join(path))
             return 0
@@ -442,8 +547,13 @@ def _run(argv):
         if args.mode == "diff":
             good_format = args.good_format or args.input_format
             bad_format = args.bad_format or args.input_format
-        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=good_format)
-        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=bad_format)
+        if args.good == args.bad == "-":
+            parser.error("only one snapshot may come from stdin")
+        # Reject ambiguous streams before waiting for EOF, whichever side is piped.
+        if (args.good == "-" and good_format == "auto") or (args.bad == "-" and bad_format == "auto"):
+            parser.error("stdin snapshots need an explicit flat or uv input format")
+        good_snapshot, good_sha256 = _load_cli_snapshot(parser, args.good, good_format)
+        bad_snapshot, bad_sha256 = _load_cli_snapshot(parser, args.bad, bad_format)
         if args.mode == "diff":
             validate_pair(good_snapshot, bad_snapshot)
         good, bad = good_snapshot.pins, bad_snapshot.pins
@@ -457,7 +567,7 @@ def _run(argv):
             if args.pep440:
                 changes = _pep440_changes(good_snapshot, bad_snapshot, changes, args.detailed)
             if args.json:
-                print(json.dumps([asdict(c) for c in changes], indent=2))
+                _emit_report(args, [asdict(c) for c in changes])
             else:
                 print(f"Snapshots: {good_snapshot.format} ({len(good)} packages) -> {bad_snapshot.format} ({len(bad)} packages)")
                 print("\n".join(map(str, changes)) or "No dependency changes")
@@ -556,7 +666,7 @@ def _run(argv):
                     "reason": "no observed failing candidate available",
                 }
         if args.json:
-            print(json.dumps(report, indent=2))
+            _emit_report(args, report)
         else:
             print(f"Status: {result.status} | probes: {len(result.trials)} | verified 1-minimal: {result.one_minimal}"
                   f" | probe time: {report['summary']['total_probe_seconds']:.2f}s")

@@ -3,6 +3,7 @@ import json
 import os
 import pathlib
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -13,12 +14,44 @@ from .core import Outcome, apply
 EXCLUDED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".env",
             ".env.local", ".env.production", "node_modules", ".mypy_cache", ".tox",
             ".ssh", ".aws", ".npmrc", ".pypirc", "dist", "build"}
-def copy_project(source, destination, *, wheelhouse=None, temporary_root=None):
+
+
+def _excluded_project_dirs(project, directories):
+    """Validate lexical project-relative directory paths, without following aliases."""
+    excluded = set()
+    for value in directories:
+        path = pathlib.Path(value)
+        message = "--exclude-dir must name an existing relative directory inside --project (not a symlink or junction)"
+        if not path.parts or path.anchor or ".." in path.parts:
+            raise ValueError(message)
+        target = project
+        for name in path.parts:
+            target = target / name
+            try:
+                info = target.lstat()
+            except (OSError, ValueError) as exc:
+                raise ValueError(message) from exc
+            if (not stat.S_ISDIR(info.st_mode) or
+                    getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+                raise ValueError(message)
+        # Reject alternate spellings that the filesystem resolves to another
+        # lexical entry (for example Windows short names or trailing dots).
+        try:
+            resolved = target.resolve(strict=True)
+        except (OSError, RuntimeError, ValueError) as exc:
+            raise ValueError(message) from exc
+        if resolved != target or not resolved.is_relative_to(project):
+            raise ValueError(message)
+        excluded.add(target)
+    return frozenset(excluded)
+
+
+def copy_project(source, destination, *, wheelhouse=None, temporary_root=None, exclude_dirs=()):
     # No symlinks, no known private/build directories; copy only source selected by caller.
     def ignore(directory, names):
         parent = pathlib.Path(directory)
         ignored = {n for n in names if n in EXCLUDED or n.startswith(".env.") or
-                   (parent / n).is_symlink()}
+                   (parent / n).is_symlink() or (parent / n) in exclude_dirs}
         # Runner resolves both paths. Prune only this child, never another directory of the same name.
         if wheelhouse is not None and parent == wheelhouse.parent:
             ignored.add(wheelhouse.name)
@@ -117,9 +150,38 @@ class _PhaseTimer:
         self.stop()
 
 
+class ExitCodePolicy:
+    """Classify only test subprocess exit codes, never infrastructure results."""
+
+    def __init__(self, passed=(0,), failed=(1,)):
+        self.passed = frozenset(passed)
+        self.failed = frozenset(failed)
+        if (not self.passed or not self.failed or
+                any(type(c) is not int or not 0 <= c <= 255
+                    for c in self.passed | self.failed)):
+            raise ValueError("exit code sets must be nonempty and contain integers from 0 to 255")
+        if self.passed & self.failed:
+            raise ValueError("pass and fail exit code sets must be disjoint")
+
+    def classify(self, code):
+        if code in self.passed:
+            return Outcome.PASS, f"test exit {code}", "test_passed"
+        if code in self.failed:
+            return Outcome.FAIL, f"test exit {code}", "test_failed"
+        if self.passed == {0} and self.failed == {1}:
+            reason = f"test exit {code} (expected 0 or 1)"
+        else:
+            expected = ", ".join(str(c) for c in sorted(self.passed | self.failed))
+            reason = f"test exit {code} (expected one of {expected})"
+        return Outcome.UNKNOWN, reason, "unexpected_exit"
+
+    def metadata(self):
+        return {"pass_codes": sorted(self.passed), "fail_codes": sorted(self.failed)}
+
+
 class Runner:
     def __init__(self, good, project, wheelhouse, command, timeout, allow_index=False,
-                 *, project_subdir=None, python=None, deadline=None):
+                 *, project_subdir=None, python=None, deadline=None, exclude_dirs=(), exit_policy=None):
         self.python = python
         self.good = good
         self.project = project.resolve()
@@ -129,7 +191,11 @@ class Runner:
         self.allow_index = allow_index
         self.project_subdir = project_subdir
         self.deadline = deadline
-        self._test_cwd(self.project)
+        self.exit_policy = exit_policy if exit_policy is not None else ExitCodePolicy()
+        self.exclude_dirs = _excluded_project_dirs(self.project, exclude_dirs)
+        test_cwd = self._test_cwd(self.project)
+        if any(test_cwd.is_relative_to(path) for path in self.exclude_dirs):
+            raise ValueError("--project-subdir cannot be inside an --exclude-dir directory")
 
     def _test_cwd(self, project):
         if self.project_subdir is None:
@@ -170,7 +236,8 @@ class Runner:
             with tempfile.TemporaryDirectory(prefix="depbisect-") as root, timer:
                 root = pathlib.Path(root).resolve()
                 work = root / "project"
-                copy_project(self.project, work, wheelhouse=self.wheelhouse, temporary_root=root)
+                copy_project(self.project, work, wheelhouse=self.wheelhouse, temporary_root=root,
+                             exclude_dirs=self.exclude_dirs)
                 remaining()
                 # The copy can omit directories that exist in the checkout.
                 test_cwd = self._test_cwd(work)
@@ -235,12 +302,8 @@ class Runner:
                     command[0] = str(test_cwd / command[0])
                 phase = timer.start("test")
                 code = run(command, cwd=test_cwd)
-                if code == 0:
-                    return ProbeResult(Outcome.PASS, "test exit 0", phase, "test_passed")
-                if code == 1:
-                    return ProbeResult(Outcome.FAIL, "test exit 1", phase, "test_failed")
-                return ProbeResult(Outcome.UNKNOWN, f"test exit {code} (expected 0 or 1)",
-                                   phase, "unexpected_exit")
+                outcome, reason, code_name = self.exit_policy.classify(code)
+                return ProbeResult(outcome, reason, phase, code_name)
         except _SearchTimeExpired:
             return ProbeResult(Outcome.UNKNOWN, "search time budget exhausted", phase,
                                "time_budget_exhausted")

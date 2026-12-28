@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "mode": "bisect",
+  "report": {
+    "status": "BASELINE_NOT_PASSING",
+    "changes": [],
+    "trials": [
+      {
+        "changes": [],
+        "outcome": "UNKNOWN",
+        "reason": "test exit 2",
+        "duration_seconds": 0.0,
+        "phase": "test",
+        "reason_code": "unexpected_exit",
+        "phase_seconds": {
+          "test": 0.0
+        }
+      }
+    ],
+    "one_minimal": false,
+    "unknown_removals": [],
+    "budget_skipped_removals": [],
+    "boundary_evidence": "OBSERVED_UNKNOWN",
+    "runtime": {
+      "depbisect_version": "0.5.0",
+      "python_version": "3.12.0",
+      "python_implementation": "CPython",
+      "os": "Linux",
+      "architecture": "x86_64",
+      "index_mode": "offline"
+    },
+    "inputs": {
+      "good_sha256": "216dcf16a540935ac2046a0ab73f5ebb81e538a7be4a3d37acfc9301f610ed1e",
+      "bad_sha256": "983b01a9534e07c34693778aa83ad6c823a9855745982ce112890f8103cc3269",
+      "good_snapshot": {
+        "format": "flat",
+        "packages": 1,
+        "root_project": null,
+        "requires_python": null
+      },
+      "bad_snapshot": {
+        "format": "flat",
+        "packages": 1,
+        "root_project": null,
+        "requires_python": null
+      }
+    },
+    "summary": {
+      "candidate_changes": 2,
+      "budget": 4,
+      "probes": 1,
+      "total_probe_seconds": 0.0,
+      "outcomes": {
+        "PASS": 0,
+        "FAIL": 0,
+        "UNKNOWN": 1
+      },
+      "unknown_reasons": {
+        "test exit 2": 1
+      }
+    },
+    "next_step": "Verify the known-good snapshot, wheel availability and test command before bisecting."
+  }
+}

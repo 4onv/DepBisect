@@ -1,0 +1,121 @@
+import contextlib
+import io
+import json
+import stat
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from depbisect.__main__ import main
+from depbisect.runner import Runner, copy_project
+
+
+class ProjectExclusions(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        self.project = self.root / "project"
+        self.wheels = self.root / "wheels"
+        self.wheels.mkdir()
+        for relative in ("assets/generated", "other/generated", "pkg/cache", "pkg/sub", "build"):
+            folder = self.project / relative
+            folder.mkdir(parents=True)
+            (folder / "keep.txt").write_text(relative)
+        (self.project / "config.txt").write_text("config")
+        self.pins = self.root / "empty.txt"
+        self.pins.touch()
+
+    def args(self, mode="probe", *options):
+        snapshots = [str(self.pins)] * (2 if mode == "bisect" else 1)
+        return [mode, *snapshots, "--project", str(self.project), "--wheelhouse", str(self.wheels),
+                "--execute", "--json", *options, "--test", "python", "check.py"]
+
+    def runner(self, **options):
+        return Runner({}, self.project, self.wheels, ["python", "check.py"], 10, **options)
+
+    def test_exact_nested_paths_only_and_default_behavior(self):
+        default = self.root / "default"
+        copy_project(self.project, default)
+        self.assertTrue((default / "assets/generated/keep.txt").is_file())
+        self.assertTrue((default / "pkg/cache/keep.txt").is_file())
+        self.assertFalse((default / "build").exists())
+        selected = self.runner(exclude_dirs=("assets/generated", "pkg/cache", "assets/generated"))
+        destination = self.root / "selected"
+        copy_project(self.project, destination, exclude_dirs=selected.exclude_dirs)
+        self.assertFalse((destination / "assets/generated").exists())
+        self.assertFalse((destination / "pkg/cache").exists())
+        self.assertTrue((destination / "other/generated/keep.txt").is_file())
+        self.assertTrue((destination / "pkg/sub/keep.txt").is_file())
+        self.assertTrue((destination / "config.txt").is_file())
+        self.assertFalse((destination / "build").exists())
+        self.assertTrue((self.project / "assets/generated/keep.txt").is_file())
+
+    def test_rejects_root_absolute_traversal_missing_and_files(self):
+        for invalid in ("", ".", "..", "../wheels", "assets/../other", "missing",
+                        "config.txt", str(self.project / "assets")):
+            with self.subTest(invalid=invalid), self.assertRaisesRegex(ValueError, "--exclude-dir"):
+                self.runner(exclude_dirs=(invalid,))
+        with self.assertRaisesRegex(ValueError, "--project-subdir"):
+            self.runner(exclude_dirs=("pkg",), project_subdir="pkg/sub")
+
+    def test_rejects_symlink_alias_and_alias_ancestor(self):
+        alias = self.project / "alias"
+        try:
+            alias.symlink_to(self.project / "assets", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            self.skipTest("directory symlinks unavailable")
+        outside = self.project / "outside"
+        outside.symlink_to(self.wheels, target_is_directory=True)
+        for value in ("alias", "alias/generated", "outside"):
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "symlink or junction"):
+                self.runner(exclude_dirs=(value,))
+        self.assertTrue((self.project / "assets/generated/keep.txt").is_file())
+
+    def test_rejects_directory_reparse_points(self):
+        real_lstat = Path.lstat
+        junction = self.project / "assets"
+
+        def lstat(path):
+            if path == junction:
+                return SimpleNamespace(st_mode=stat.S_IFDIR, st_file_attributes=stat.FILE_ATTRIBUTE_REPARSE_POINT)
+            return real_lstat(path)
+
+        with patch.object(Path, "lstat", lstat), self.assertRaisesRegex(ValueError, "symlink or junction"):
+            self.runner(exclude_dirs=("assets/generated",))
+
+    def test_invalid_cli_inputs_fail_as_path_errors_before_probe(self):
+        for mode in ("probe", "bisect"):
+            for invalid in ("../wheels", "missing", "config.txt"):
+                output = io.StringIO()
+                with self.subTest(mode=mode, invalid=invalid), \
+                        patch("depbisect.runner.venv.EnvBuilder.create") as create, \
+                        contextlib.redirect_stdout(output), self.assertRaises(SystemExit) as err:
+                    main(self.args(mode, "--exclude-dir", invalid, "--json-errors"))
+                self.assertEqual(err.exception.code, 2)
+                self.assertEqual(json.loads(output.getvalue())["error"]["category"], "path")
+                create.assert_not_called()
+
+    def test_real_probe_and_bisect_respect_multiple_exclusions_and_subdir(self):
+        (self.project / "pkg/check.py").write_text(
+            "from pathlib import Path\n"
+            "assert not Path('../assets/generated').exists()\n"
+            "assert not Path('cache').exists()\n"
+            "assert Path('../other/generated/keep.txt').read_text() == 'other/generated'\n"
+            "assert Path('../config.txt').read_text() == 'config'\n"
+        )
+        for mode, expected, expected_code in (("probe", "PASS", 0), ("bisect", "NO_CHANGES", 2)):
+            output = io.StringIO()
+            with self.subTest(mode=mode), contextlib.redirect_stdout(output):
+                result = main(self.args(mode, "--project-subdir", "pkg", "--exclude-dir", "assets/generated",
+                                        "--exclude-dir", "pkg/cache"))
+            self.assertEqual(result, expected_code)
+            self.assertEqual(json.loads(output.getvalue())["status"], expected)
+        self.assertTrue((self.project / "assets/generated/keep.txt").is_file())
+        self.assertTrue((self.project / "pkg/cache/keep.txt").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()
