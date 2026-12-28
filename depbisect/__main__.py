@@ -262,6 +262,10 @@ def _run(argv):
         p.add_argument("--json", action="store_true")
         _add_json_errors(p)
         if name == "diff":
+            p.add_argument("--good-format", choices=INPUT_FORMATS,
+                           help="override --input-format for the known-good snapshot")
+            p.add_argument("--bad-format", choices=INPUT_FORMATS,
+                           help="override --input-format for the known-bad snapshot")
             p.add_argument("--detailed", action="store_true",
                            help="show dependency roles on each side (unknown for flat pins)")
             p.add_argument("--fail-on-changes", action="store_true",
@@ -342,8 +346,12 @@ def _run(argv):
                 parser.error("unexpected test arguments")
             print(summarize(args.report))
             return 0
-        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
-        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
+        good_format = bad_format = args.input_format
+        if args.mode == "diff":
+            good_format = args.good_format or args.input_format
+            bad_format = args.bad_format or args.input_format
+        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=good_format)
+        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=bad_format)
         if args.mode == "diff":
             validate_pair(good_snapshot, bad_snapshot)
         good, bad = good_snapshot.pins, bad_snapshot.pins

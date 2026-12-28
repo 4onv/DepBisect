@@ -364,9 +364,18 @@ python -m depbisect diff good-requirements.lock bad-requirements.lock --input-fo
 python -m depbisect diff good-uv.txt bad-uv.txt --input-format uv
 ```
 
-An explicit choice applies to both snapshots, regardless of their suffixes.
-Invalid input is an error, not a fallback to the other parser. Use `auto` for
-mixed-format comparisons; the restriction on mixed-format bisect still applies.
+For `diff`, use `--good-format` and `--bad-format` to override `--input-format`
+on either side. For example, compare flat pins with a uv lock when both
+filenames end in `.lock`.
+
+```bash
+python -m depbisect diff requirements.lock uv.lock --good-format flat --bad-format uv
+```
+
+Each override accepts `auto`, `flat`, or `uv`. An omitted option inherits
+`--input-format`. An explicit `auto` restores filename detection for that side.
+A parse error stops the comparison without trying another format. `bisect`
+still requires two snapshots of the same format.
 
 Use `diff --detailed` to see which changes affect the project's own dependencies.
 
