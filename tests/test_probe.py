@@ -40,7 +40,8 @@ class SingleProbe(unittest.TestCase):
                     code = main(self.args("--execute", "--wheelhouse", str(self.root), "--json"))
                 self.assertEqual(code, expected)
                 runner.assert_called_once_with({"foo-bar": "2"}, self.root, self.root,
-                                               ["python", "-m", "pytest", "-q"], 120, False)
+                                               ["python", "-m", "pytest", "-q"], 120, False,
+                                               project_subdir=None)
                 runner.return_value.assert_called_once_with(())
                 report = json.loads(output.getvalue())
                 self.assertEqual(report["status"], outcome.value)
@@ -59,7 +60,8 @@ class SingleProbe(unittest.TestCase):
             code = main(self.args("--execute", "--allow-index", "--timeout", "0.25"))
         self.assertEqual(code, 1)
         runner.assert_called_once_with({"foo-bar": "2"}, self.root, None,
-                                       ["python", "-m", "pytest", "-q"], 0.25, True)
+                                       ["python", "-m", "pytest", "-q"], 0.25, True,
+                                       project_subdir=None)
         runner.return_value.assert_called_once_with(())
         self.assertIn("Status: FAIL | probes: 1", output.getvalue())
         self.assertIn("Reason: test exit 1", output.getvalue())

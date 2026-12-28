@@ -153,6 +153,48 @@ class UvLockTests(unittest.TestCase):
         self.assertEqual(good.format, "uv")
         validate_pair(good, bad)
 
+    def test_export_pins_is_static_sorted_and_reproducible(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "snapshot.toml"
+            lock.write_text(self.good_text.replace('"certifi"', '"Z_pkg"'), encoding="utf-8")
+            expected = b"idna==3.10\nz-pkg==2025.8.3\n"
+            for name in ("first.txt", "second.txt"):
+                target = Path(directory) / name
+                output = io.StringIO()
+                with patch("depbisect.__main__.Runner") as runner, contextlib.redirect_stdout(output):
+                    self.assertEqual(main(["export-pins", str(lock), "--output", str(target)]), 0)
+                runner.assert_not_called()
+                self.assertEqual(target.read_bytes(), expected)
+                self.assertIn(hashlib.sha256(expected).hexdigest(), output.getvalue())
+
+    def test_export_pins_validates_before_creating_a_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock = Path(directory) / "uv.lock"
+            target = Path(directory) / "pins.txt"
+            cases = [
+                ("[broken", "invalid uv TOML"),
+                (self.good_text.replace("version = 1", "version = 2", 1), "unsupported uv lock version"),
+            ]
+            for data, message in cases:
+                lock.write_text(data, encoding="utf-8")
+                stderr = io.StringIO()
+                with self.assertRaises(SystemExit) as error, contextlib.redirect_stderr(stderr):
+                    main(["export-pins", str(lock), "-o", str(target)])
+                self.assertEqual(error.exception.code, 2)
+                self.assertIn(message, stderr.getvalue())
+                self.assertFalse(target.exists())
+
+    def test_export_pins_preserves_existing_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "pins.txt"
+            target.write_bytes(b"keep me")
+            stderr = io.StringIO()
+            with self.assertRaises(SystemExit) as error, contextlib.redirect_stderr(stderr):
+                main(["export-pins", str(GOOD), "-o", str(target)])
+            self.assertEqual(error.exception.code, 2)
+            self.assertIn(str(target), stderr.getvalue())
+            self.assertEqual(target.read_bytes(), b"keep me")
+
     def test_reject_unsafe_or_ambiguous_lock(self):
         cases = [
             ("version = 1", "version = 2", "unsupported uv lock version"),
@@ -168,6 +210,7 @@ class UvLockTests(unittest.TestCase):
             ('{ name = "certifi" },', '{ name = "missing" },', "closure is incomplete"),
             ('{ name = "certifi" },', "", "outside the virtual root"),
             ('name = "idna"\nversion', 'name = "certifi"\nversion', "multiple entries"),
+            ('name = "idna"\nversion = "', 'name = "idna"\nversion = "1!!', "idna is not locked to a valid PEP 440 version"),
             ('version = 1', 'version = 1\n[options]\nexclude-newer = "2026-12-27"', "unsupported fields"),
         ]
         for old, new, message in cases:

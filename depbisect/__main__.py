@@ -1,5 +1,6 @@
 import argparse
 from dataclasses import asdict
+import hashlib
 import json
 import math
 import platform
@@ -8,11 +9,29 @@ import sys
 from time import monotonic
 from collections import Counter
 from . import __version__
-from .core import apply, diff, isolate, Outcome
-from .lockfiles import INPUT_FORMATS, read_snapshot_with_hash, validate_pair, validate_snapshot
+from .core import DIST_NAME, Outcome, apply, canonical, diff, isolate
+from .lockfiles import (
+    INPUT_FORMATS,
+    read_snapshot,
+    read_snapshot_with_hash,
+    validate_pair,
+    validate_snapshot,
+)
 from .runner import Runner
+from .summary import summarize
 
-def _next_step(result):
+
+def _package_name(value):
+    if not DIST_NAME.fullmatch(value):
+        raise argparse.ArgumentTypeError("expected a package name")
+    return canonical(value)
+
+
+def _next_step(result, *, scoped=False):
+    if scoped and result.status == "REGRESSION_NOT_REPRODUCED":
+        if result.boundary_evidence == "NOT_ATTEMPTED":
+            return "The selected changes were not attempted. Increase --budget or lower --repeats."
+        return "Check the selected changes and any UNKNOWN outcomes, or omit --include to try all changes."
     if result.status == "PARTIAL":
         steps = []
         if result.budget_skipped_removals:
@@ -20,6 +39,11 @@ def _next_step(result):
         if result.unknown_removals:
             steps.append("Check the UNKNOWN trial reasons before rerunning.")
         return " ".join(steps)
+
+    if result.status == "BASELINE_NOT_PASSING" and result.boundary_evidence == "NOT_ATTEMPTED":
+        return "Baseline was not attempted because the probe budget is smaller than --repeats; increase --budget or lower --repeats."
+    if result.status == "REGRESSION_NOT_REPRODUCED" and result.boundary_evidence == "NOT_ATTEMPTED":
+        return "Bad snapshot was not attempted because remaining probe budget is smaller than --repeats; increase --budget or lower --repeats."
 
     return {
         "FOUND": "Confirm the candidate change set in the original project, then pin or report the affected versions.",
@@ -74,6 +98,26 @@ def _runtime(args):
     }
 
 
+def _repeated_candidate(attempts, start):
+    """Summarize the recorded trials in one complete repeat group."""
+    counts = Counter(t.outcome for t in attempts)
+    if counts[Outcome.UNKNOWN]:
+        aggregate, reason = Outcome.UNKNOWN, "UNKNOWN_ATTEMPT"
+    elif len(counts) > 1:
+        aggregate, reason = Outcome.UNKNOWN, "MIXED_OUTCOMES"
+    else:
+        aggregate, reason = attempts[0].outcome, "UNANIMOUS"
+    return {
+        "changes": [asdict(c) for c in attempts[0].changes],
+        "outcome": aggregate.value,
+        "reason": reason,
+        "attempts": len(attempts),
+        "outcomes": {outcome.value: counts[outcome] for outcome in Outcome},
+        "total_probe_seconds": math.fsum(t.duration_seconds for t in attempts),
+        "trial_indices": list(range(start, start + len(attempts))),
+    }
+
+
 _UV_PROJECTION_NOTE = (
     "The uv locks are projected to package name/version pins, not uv sync or hash-verified installs."
 )
@@ -84,7 +128,7 @@ def _probe_one(parser, args, extra):
     validate_snapshot(snapshot)
     _validate_execution_args(parser, args)
     runner = Runner(snapshot.pins, args.project, args.wheelhouse, args.test + extra,
-                    args.timeout, args.allow_index)
+                    args.timeout, args.allow_index, project_subdir=args.project_subdir)
     started = monotonic()
     outcome, reason = runner(())
     duration = monotonic() - started
@@ -108,10 +152,20 @@ def _probe_one(parser, args, extra):
     return {Outcome.PASS: 0, Outcome.FAIL: 1, Outcome.UNKNOWN: 2}[outcome]
 
 
+def _write_pins(target, pins):
+    data = "".join(f"{name}=={version}\n" for name, version in sorted(pins.items())).encode("utf-8")
+    # Create exclusively even if a file appeared after the candidate preflight.
+    with target.open("xb") as stream:
+        stream.write(data)
+    return hashlib.sha256(data).hexdigest()
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Isolate dependency regressions with reproducible tests.")
     parser.add_argument("--version", action="version", version=f"DepBisect {__version__}")
     sub = parser.add_subparsers(dest="mode", required=True)
+    p = sub.add_parser("summarize", help="format a saved bisect report as Markdown")
+    p.add_argument("report", type=Path, help="JSON file from bisect --json")
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
         p.add_argument("good", type=Path, help="known-good flat pins or .lock (uv) snapshot")
@@ -126,13 +180,19 @@ def main(argv=None):
                            help="override --input-format for the known-bad snapshot")
             p.add_argument("--detailed", action="store_true",
                            help="show dependency roles on each side (unknown for flat pins)")
+            p.add_argument("--fail-on-changes", action="store_true",
+                           help="exit 1 if differences are found (0 identical, 2 invalid input)")
         if name == "bisect":
             p.add_argument("--project", type=Path, required=True)
+            p.add_argument("--project-subdir", metavar="DIR",
+                           help="run the test in this relative directory of the copied project")
             p.add_argument("--wheelhouse", type=Path)
             p.add_argument("--allow-index", action="store_true")
             p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
             p.add_argument("--write-candidate", type=Path, metavar="FILE",
                            help="export observed failing pins to a new flat snapshot (FOUND or PARTIAL)")
+            p.add_argument("--include", action="append", type=_package_name, metavar="NAME",
+                           help="only vary this package's change (repeat for multiple packages)")
             p.add_argument("--budget", type=int, default=64)
             p.add_argument("--repeats", type=int, default=1,
                            help="run each candidate N times; mixed/UNKNOWN results are UNKNOWN (default: 1)")
@@ -140,12 +200,20 @@ def main(argv=None):
             p.add_argument("--timeout", type=float, default=120)
             p.add_argument("--test", nargs="+", required=True,
                            help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
+    p = sub.add_parser("export-pins", help="convert a supported uv lock to flat pins without running probes")
+    p.add_argument("snapshot", type=Path, help="uv lock to read, regardless of filename")
+    p.add_argument("-o", "--output", type=Path, required=True, metavar="FILE", help="new flat snapshot file")
+    p = sub.add_parser("explain", help="show why a uv lock includes a package")
+    p.add_argument("snapshot", type=Path, help="uv lock to inspect")
+    p.add_argument("package", help="dependency name")
     p = sub.add_parser("probe")
     p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to probe once")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
     p.add_argument("--project", type=Path, required=True)
+    p.add_argument("--project-subdir", metavar="DIR",
+                   help="run the test in this relative directory of the copied project")
     p.add_argument("--wheelhouse", type=Path)
     p.add_argument("--allow-index", action="store_true")
     p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
@@ -160,8 +228,28 @@ def main(argv=None):
         argv = argv[:split]
     args = parser.parse_args(argv)
     try:
+        if args.mode == "export-pins":
+            if extra:
+                parser.error("unexpected test arguments")
+            snapshot = read_snapshot(args.snapshot, input_format="uv")
+            digest = _write_pins(args.output, snapshot.pins)
+            print(f"Exported {len(snapshot.pins)} pins to {args.output}")
+            print(f"Snapshot SHA-256: {digest}")
+            return 0
+        if args.mode == "explain":
+            if extra:
+                parser.error("unexpected test arguments")
+            snapshot = read_snapshot(args.snapshot, input_format="uv")
+            for path in snapshot.dependency_paths(args.package):
+                print(" -> ".join(path))
+            return 0
         if args.mode == "probe":
             return _probe_one(parser, args, extra)
+        if args.mode == "summarize":
+            if extra:
+                parser.error("unexpected test arguments")
+            print(summarize(args.report))
+            return 0
         good_format = bad_format = args.input_format
         if args.mode == "diff":
             good_format = args.good_format or args.input_format
@@ -182,8 +270,16 @@ def main(argv=None):
             else:
                 print(f"Snapshots: {good_snapshot.format} ({len(good)} packages) -> {bad_snapshot.format} ({len(bad)} packages)")
                 print("\n".join(map(str, changes)) or "No dependency changes")
-            return 0
+            return 1 if args.fail_on_changes and changes else 0
         _validate_execution_args(parser, args)
+        scope = None
+        if args.include:
+            included = set(args.include)
+            missing = included.difference(c.name for c in changes)
+            if missing:
+                parser.error(f"--include has no change for {', '.join(sorted(missing))}")
+            scope = {"included": sorted(included), "total_changes": len(changes)}
+            changes = tuple(c for c in changes if c.name in included)
         if args.write_candidate is not None:
             target = args.write_candidate
             if target.exists() or target.is_symlink():
@@ -191,10 +287,12 @@ def main(argv=None):
             if not target.parent.is_dir():
                 parser.error("--write-candidate parent directory must exist")
         runner = Runner(good, args.project, args.wheelhouse, args.test + extra,
-                        args.timeout, args.allow_index)
+                        args.timeout, args.allow_index, project_subdir=args.project_subdir)
         probe = _with_progress(runner, args.budget) if args.progress else runner
         result = isolate(changes, probe, args.budget, repeats=args.repeats)
         report = asdict(result)
+        if scope:
+            report["scope"] = scope
         if args.json:
             report["runtime"] = _runtime(args)
         report["inputs"] = {
@@ -219,17 +317,11 @@ def main(argv=None):
             groups = []
             for start in range(0, len(result.trials), args.repeats):
                 attempts = result.trials[start:start + args.repeats]
-                outcomes = [t.outcome for t in attempts]
-                aggregate = outcomes[0] if all(o == outcomes[0] for o in outcomes) else Outcome.UNKNOWN
-                groups.append({
-                    "changes": [asdict(c) for c in attempts[0].changes],
-                    "outcome": aggregate.value,
-                    "trial_indices": list(range(start, start + len(attempts))),
-                })
+                groups.append(_repeated_candidate(attempts, start))
             report["repeated_candidates"] = groups
             report["summary"]["repeats"] = args.repeats
             report["summary"]["remaining_budget"] = args.budget - len(result.trials)
-        report["next_step"] = _next_step(result)
+        report["next_step"] = _next_step(result, scoped=bool(scope))
         if args.repeats > 1 and result.status != "FOUND":
             report["next_step"] += " Inspect repeated candidate outcomes and allow sufficient budget for all repetitions."
         if good_snapshot.format == "uv":
@@ -243,15 +335,13 @@ def main(argv=None):
             )
             if observed_failure:
                 pins = apply(good, result.changes)
-                # Exclusive creation also protects against a target created
-                # while probes were running, including a dangling symlink.
-                with args.write_candidate.open("x", encoding="utf-8", newline="\n") as stream:
-                    stream.write("".join(f"{name}=={version}\n" for name, version in sorted(pins.items())))
+                digest = _write_pins(args.write_candidate, pins)
                 report["candidate_export"] = {
                     "status": "WRITTEN",
                     "package_count": len(pins),
                     "one_minimal": result.one_minimal,
                     "format": "flat-pins",
+                    "snapshot_sha256": digest,
                 }
             else:
                 report["candidate_export"] = {
@@ -263,9 +353,14 @@ def main(argv=None):
         else:
             print(f"Status: {result.status} | probes: {len(result.trials)} | verified 1-minimal: {result.one_minimal}"
                   f" | probe time: {report['summary']['total_probe_seconds']:.2f}s")
+            if result.boundary_evidence:
+                print(f"Boundary evidence: {result.boundary_evidence}")
             print(
                 "Outcomes: " + ", ".join(f"{outcome}={count}" for outcome, count in report["summary"]["outcomes"].items())
             )
+            if scope:
+                print(f"Search limited to {', '.join(scope['included'])} "
+                      f"({len(changes)} of {scope['total_changes']} changes).")
             if args.repeats > 1:
                 aggregates = Counter(g["outcome"] for g in report["repeated_candidates"])
                 print(f"Repeats: {args.repeats}; candidate outcomes: " +
@@ -285,6 +380,7 @@ def main(argv=None):
                 if export["status"] == "WRITTEN":
                     print(f"Candidate snapshot: {args.write_candidate} ({export['package_count']} pins; "
                           f"verified 1-minimal: {export['one_minimal']})")
+                    print(f"Candidate snapshot SHA-256: {export['snapshot_sha256']}")
                 else:
                     print(f"Candidate snapshot not written: {export['reason']}")
             if "reproducibility_note" in report:
