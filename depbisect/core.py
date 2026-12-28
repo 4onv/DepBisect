@@ -2,12 +2,23 @@
 from dataclasses import dataclass
 from enum import Enum
 import re
+import math
 from pathlib import Path
 from time import monotonic
 from typing import Callable
 
 DIST_NAME = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?$")
 PIN = re.compile(r"^([A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9])?)==([A-Za-z0-9][A-Za-z0-9.+!_-]*)$")
+# Public and local version syntax from PEP 440, including the spellings that it normalizes.
+VERSION = re.compile(r"""
+    v?
+    (?:[0-9]+!)?                                               # epoch
+    [0-9]+(?:\.[0-9]+)*                                        # release
+    (?:[-_.]?(?:alpha|a|beta|b|preview|pre|c|rc)[-_.]?[0-9]*)?  # pre-release
+    (?:-[0-9]+|[-_.]?(?:post|rev|r)[-_.]?[0-9]*)?              # post-release
+    (?:[-_.]?dev[-_.]?[0-9]*)?                                 # development release
+    (?:\+[a-z0-9]+(?:[-_.][a-z0-9]+)*)?                        # local version
+""", re.VERBOSE | re.IGNORECASE | re.ASCII)
 def canonical(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
 
@@ -25,6 +36,8 @@ def read_pins(path: Path, *, data: bytes | None = None) -> dict[str, str]:
             raise ValueError(f"{path}:{number}: expected an exact name==version pin")
         name, version = match.groups()
         name = canonical(name)
+        if not VERSION.fullmatch(version):
+            raise ValueError(f"{path}:{number}: {name} is not pinned to a valid PEP 440 version")
         if name in result:
             raise ValueError(f"{path}:{number}: duplicate package {name}")
         result[name] = version
@@ -63,6 +76,8 @@ class Trial:
     outcome: Outcome
     reason: str
     duration_seconds: float
+    phase: str | None = None
+    reason_code: str | None = None
 
 @dataclass
 class Result:
@@ -72,11 +87,56 @@ class Result:
     one_minimal: bool
     unknown_removals: tuple[str, ...] = ()
     budget_skipped_removals: tuple[str, ...] = ()
+    boundary_evidence: str | None = None
+    disjoint_search: "DisjointSearch | None" = None
 
-def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, repeats: int = 1) -> Result:
-    """Find a locally 1-minimal failing subset; unknown is never treated as pass."""
-    if budget < 2:
-        raise ValueError("budget must be >= 2")
+
+@dataclass(frozen=True)
+class FailingGroup:
+    changes: tuple[Change, ...]
+    one_minimal: bool
+    unknown_removals: tuple[str, ...]
+    budget_skipped_removals: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class DisjointSearch:
+    groups: tuple[FailingGroup, ...]
+    remaining_changes: tuple[Change, ...]
+    stop_reason: str
+
+
+def _group(result: Result) -> FailingGroup:
+    return FailingGroup(result.changes, result.one_minimal,
+                        result.unknown_removals, result.budget_skipped_removals)
+
+def _boundary_evidence(cache: dict, key: tuple[Change, ...]) -> str:
+    if key not in cache:
+        return "NOT_ATTEMPTED"
+    return f"OBSERVED_{cache[key].value}"
+
+class SearchDeadline:
+    """Shared monotonic time allowance for the search and its runner."""
+    def __init__(self, seconds, *, clock=None):
+        if isinstance(seconds, bool) or not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds <= 0:
+            raise ValueError("time budget must be a finite number > 0")
+        self.seconds = seconds
+        self.clock = monotonic if clock is None else clock
+        self.started = self.clock()
+        self.interrupted = False
+
+    def remaining(self):
+        return 0.0 if self.interrupted else max(0.0, self.seconds - (self.clock() - self.started))
+
+    def elapsed(self):
+        return max(0.0, self.clock() - self.started)
+
+
+def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, repeats: int = 1,
+            deadline: SearchDeadline | None = None, find_disjoint: bool = False) -> Result:
+    """Find locally 1-minimal failing subsets under one shared search allowance."""
+    if type(budget) is not int or budget < 2:
+        raise ValueError("budget must be an integer >= 2")
     if type(repeats) is not int or repeats < 1:
         raise ValueError("repeats must be a positive integer")
     cache = {}
@@ -90,57 +150,122 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
             return Outcome.UNKNOWN
         outcomes = []
         for _ in range(repeats):
+            if deadline is not None and deadline.remaining() <= 0:
+                break
             started = monotonic()
-            outcome, reason = probe(key)
+            observation = probe(key)
+            outcome, reason = observation
             duration = monotonic() - started
-            trials.append(Trial(key, outcome, reason, duration))
+            phase = getattr(observation, "phase", None)
+            reason_code = getattr(observation, "reason_code", None)
+            # A generic callback might not enforce the deadline itself. A late
+            # result is never allowed to establish passing/failing evidence.
+            if deadline is not None and deadline.remaining() <= 0:
+                outcome, reason, reason_code = Outcome.UNKNOWN, "search time budget exhausted", "time_budget_exhausted"
+            trials.append(Trial(key, outcome, reason, duration, phase, reason_code))
             outcomes.append(outcome)
-        aggregate = outcomes[0] if all(o == outcomes[0] for o in outcomes) else Outcome.UNKNOWN
+            if reason_code == "time_budget_exhausted":
+                if deadline is not None:
+                    deadline.interrupted = True
+                break
+        if not outcomes:
+            return Outcome.UNKNOWN
+        aggregate = (outcomes[0] if len(outcomes) == repeats and
+                     all(o == outcomes[0] for o in outcomes) else Outcome.UNKNOWN)
         cache[key] = aggregate
         return aggregate
 
-    if evaluate(()) != Outcome.PASS:
-        return Result("BASELINE_NOT_PASSING", (), trials, False)
-    if not changes:
-        return Result("NO_CHANGES", (), trials, False)
-    if evaluate(changes) != Outcome.FAIL:
-        return Result("REGRESSION_NOT_REPRODUCED", (), trials, False)
-    current = changes
-    granularity = 2
-    while len(current) >= 2 and len(trials) < budget:
-        # Complement reduction catches multi-package interactions.
-        size = (len(current) + granularity - 1) // granularity
-        smaller = False
-        for start in range(0, len(current), size):
-            complement = current[:start] + current[start + size:]
-            if evaluate(complement) == Outcome.FAIL:
-                current = complement
-                granularity = max(2, granularity - 1)
-                smaller = True
+    def reduce_failure(changes):
+        current = changes
+        granularity = 2
+        while (len(current) >= 2 and len(trials) < budget and
+               (deadline is None or deadline.remaining() > 0)):
+            # Complement reduction catches multi-package interactions.
+            size = (len(current) + granularity - 1) // granularity
+            smaller = False
+            for start in range(0, len(current), size):
+                if deadline is not None and deadline.remaining() <= 0:
+                    break
+                complement = current[:start] + current[start + size:]
+                if evaluate(complement) == Outcome.FAIL:
+                    current = complement
+                    granularity = max(2, granularity - 1)
+                    smaller = True
+                    break
+            if smaller:
+                continue
+            if granularity >= len(current):
                 break
-        if smaller:
-            continue
-        if granularity >= len(current):
-            break
-        granularity = min(len(current), granularity * 2)
-    # Explicit 1-minimality check: no single removal can still fail.
-    # Repeat when one can be removed; unknown/budget -> not verified minimal.
-    while True:
-        unknown, skipped = [], []
-        for i, removed in enumerate(current):
-            candidate = current[:i] + current[i+1:]
-            outcome = evaluate(candidate)
-            if outcome == Outcome.FAIL:
-                current = candidate
-                break
-            if outcome == Outcome.UNKNOWN:
-                # Only real probes populate the cache, including UNKNOWN results.
-                if candidate in cache:
-                    unknown.append(removed.name)
-                else:
-                    skipped.append(removed.name)
-        else:
-            verified = not unknown and not skipped
-            return Result("FOUND" if verified else "PARTIAL", current, trials, verified,
-                          tuple(unknown), tuple(skipped))
+            granularity = min(len(current), granularity * 2)
+        # Explicit 1-minimality check: no single removal can still fail.
+        # Repeat when one can be removed; unknown/budget -> not verified minimal.
+        while True:
+            unknown, skipped = [], []
+            for i, removed in enumerate(current):
+                candidate = current[:i] + current[i+1:]
+                outcome = evaluate(candidate)
+                if outcome == Outcome.FAIL:
+                    current = candidate
+                    break
+                if outcome == Outcome.UNKNOWN:
+                    # Only real probes populate the cache, including UNKNOWN results.
+                    if candidate in cache:
+                        unknown.append(removed.name)
+                    else:
+                        skipped.append(removed.name)
+            else:
+                verified = not unknown and not skipped
+                return Result("FOUND" if verified else "PARTIAL", current, trials, verified,
+                              tuple(unknown), tuple(skipped))
 
+    def finish(result):
+        if find_disjoint:
+            groups = []
+            residual = tuple(changes)
+            current = result
+            while current.status in ("FOUND", "PARTIAL"):
+                groups.append(_group(current))
+                if not current.one_minimal:
+                    reason = ("TIME_BUDGET_EXHAUSTED" if deadline is not None and
+                              deadline.remaining() <= 0 else "GROUP_NOT_VERIFIED")
+                    break
+                used = set(current.changes)
+                residual = tuple(change for change in residual if change not in used)
+                if not residual:
+                    reason = "RESIDUAL_EMPTY"
+                    break
+                outcome = evaluate(residual)
+                if outcome != Outcome.FAIL:
+                    if deadline is not None and deadline.remaining() <= 0 and outcome == Outcome.UNKNOWN:
+                        reason = "TIME_BUDGET_EXHAUSTED"
+                    elif residual not in cache:
+                        reason = "BUDGET_EXHAUSTED"
+                    else:
+                        reason = "RESIDUAL_" + outcome.value
+                    break
+                current = reduce_failure(residual)
+            else:
+                reason = ("TIME_BUDGET_EXHAUSTED" if deadline is not None and
+                          deadline.remaining() <= 0 else "FIRST_FAILURE_NOT_ESTABLISHED")
+            result.disjoint_search = DisjointSearch(tuple(groups), residual, reason)
+        return result
+
+    if evaluate(()) != Outcome.PASS:
+        return finish(Result(
+            "BASELINE_NOT_PASSING",
+            (),
+            trials,
+            False,
+            boundary_evidence=_boundary_evidence(cache, ()),
+        ))
+    if not changes:
+        return finish(Result("NO_CHANGES", (), trials, False))
+    if evaluate(changes) != Outcome.FAIL:
+        return finish(Result(
+            "REGRESSION_NOT_REPRODUCED",
+            (),
+            trials,
+            False,
+            boundary_evidence=_boundary_evidence(cache, tuple(changes)),
+        ))
+    return finish(reduce_failure(changes))

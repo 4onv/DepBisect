@@ -80,3 +80,16 @@ class RunnerTests(unittest.TestCase):
                 with self.subTest(phase=phase), patch("depbisect.runner.venv.EnvBuilder.create"), \
                         patch("depbisect.runner.subprocess.run", side_effect=results):
                     self.assertEqual(runner(()), (Outcome.UNKNOWN, f"{phase} timed out"))
+
+    def test_probe_can_start_the_fresh_environment_python(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp)
+            (project / "check.py").write_text(
+                "import os, sys\n"
+                "from pathlib import Path\n"
+                "assert sys.prefix != sys.base_prefix\n"
+                "assert Path(sys.prefix).samefile(os.environ['VIRTUAL_ENV'])\n",
+                encoding="utf-8",
+            )
+            runner = Runner({}, project, None, ["python", "check.py"], 30)
+            self.assertEqual(runner(()), (Outcome.PASS, "test exit 0"))
