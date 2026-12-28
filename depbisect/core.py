@@ -75,8 +75,8 @@ class Result:
 
 def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, repeats: int = 1) -> Result:
     """Find a locally 1-minimal failing subset; unknown is never treated as pass."""
-    if budget < 2:
-        raise ValueError("budget must be >= 2")
+    if type(budget) is not int or budget < 2:
+        raise ValueError("budget must be an integer >= 2")
     if type(repeats) is not int or repeats < 1:
         raise ValueError("repeats must be a positive integer")
     cache = {}
