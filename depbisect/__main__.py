@@ -137,12 +137,13 @@ def main(argv=None):
         p = sub.add_parser(name)
         p.add_argument("good", type=Path, help="known-good flat pins or .lock (uv) snapshot")
         p.add_argument("bad", type=Path, help="known-bad flat pins or .lock (uv) snapshot")
+        if name == "diff":
+            p.add_argument("--pep440", action="store_true",
+                           help="compare versions using PEP 440 equivalence (requires packaging)")
         p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
                        help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
         p.add_argument("--json", action="store_true")
         if name == "diff":
-            p.add_argument("--pep440", action="store_true",
-                           help="compare versions using PEP 440 equivalence (requires packaging)")
             p.add_argument("--detailed", action="store_true",
                            help="show dependency roles on each side (unknown for flat pins)")
         if name == "bisect":
