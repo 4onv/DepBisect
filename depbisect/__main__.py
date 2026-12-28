@@ -9,7 +9,7 @@ import sys
 from time import monotonic
 from collections import Counter
 from . import __version__
-from .core import apply, diff, isolate, Outcome
+from .core import DIST_NAME, Outcome, apply, canonical, diff, isolate
 from .lockfiles import (
     INPUT_FORMATS,
     read_snapshot,
@@ -20,7 +20,18 @@ from .lockfiles import (
 from .runner import Runner
 from .summary import summarize
 
-def _next_step(result):
+
+def _package_name(value):
+    if not DIST_NAME.fullmatch(value):
+        raise argparse.ArgumentTypeError("expected a package name")
+    return canonical(value)
+
+
+def _next_step(result, *, scoped=False):
+    if scoped and result.status == "REGRESSION_NOT_REPRODUCED":
+        if result.boundary_evidence == "NOT_ATTEMPTED":
+            return "The selected changes were not attempted. Increase --budget or lower --repeats."
+        return "Check the selected changes and any UNKNOWN outcomes, or omit --include to try all changes."
     if result.status == "PARTIAL":
         steps = []
         if result.budget_skipped_removals:
@@ -176,6 +187,8 @@ def main(argv=None):
             p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
             p.add_argument("--write-candidate", type=Path, metavar="FILE",
                            help="export observed failing pins to a new flat snapshot (FOUND or PARTIAL)")
+            p.add_argument("--include", action="append", type=_package_name, metavar="NAME",
+                           help="only vary this package's change (repeat for multiple packages)")
             p.add_argument("--budget", type=int, default=64)
             p.add_argument("--repeats", type=int, default=1,
                            help="run each candidate N times; mixed/UNKNOWN results are UNKNOWN (default: 1)")
@@ -251,6 +264,14 @@ def main(argv=None):
                 print("\n".join(map(str, changes)) or "No dependency changes")
             return 1 if args.fail_on_changes and changes else 0
         _validate_execution_args(parser, args)
+        scope = None
+        if args.include:
+            included = set(args.include)
+            missing = included.difference(c.name for c in changes)
+            if missing:
+                parser.error(f"--include has no change for {', '.join(sorted(missing))}")
+            scope = {"included": sorted(included), "total_changes": len(changes)}
+            changes = tuple(c for c in changes if c.name in included)
         if args.write_candidate is not None:
             target = args.write_candidate
             if target.exists() or target.is_symlink():
@@ -262,6 +283,8 @@ def main(argv=None):
         probe = _with_progress(runner, args.budget) if args.progress else runner
         result = isolate(changes, probe, args.budget, repeats=args.repeats)
         report = asdict(result)
+        if scope:
+            report["scope"] = scope
         if args.json:
             report["runtime"] = _runtime(args)
         report["inputs"] = {
@@ -290,7 +313,7 @@ def main(argv=None):
             report["repeated_candidates"] = groups
             report["summary"]["repeats"] = args.repeats
             report["summary"]["remaining_budget"] = args.budget - len(result.trials)
-        report["next_step"] = _next_step(result)
+        report["next_step"] = _next_step(result, scoped=bool(scope))
         if args.repeats > 1 and result.status != "FOUND":
             report["next_step"] += " Inspect repeated candidate outcomes and allow sufficient budget for all repetitions."
         if good_snapshot.format == "uv":
@@ -327,6 +350,9 @@ def main(argv=None):
             print(
                 "Outcomes: " + ", ".join(f"{outcome}={count}" for outcome, count in report["summary"]["outcomes"].items())
             )
+            if scope:
+                print(f"Search limited to {', '.join(scope['included'])} "
+                      f"({len(changes)} of {scope['total_changes']} changes).")
             if args.repeats > 1:
                 aggregates = Counter(g["outcome"] for g in report["repeated_candidates"])
                 print(f"Repeats: {args.repeats}; candidate outcomes: " +
