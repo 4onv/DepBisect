@@ -22,6 +22,19 @@ def copy_project(source, destination, *, wheelhouse=None):
         return ignored
     shutil.copytree(source, destination, ignore=ignore)
 
+class ProbeResult(tuple):
+    """Keep the (outcome, reason) pair for callers that unpack or compare it."""
+
+    def __new__(cls, outcome, reason, phase, reason_code):
+        result = super().__new__(cls, (outcome, reason))
+        result.phase = phase
+        result.reason_code = reason_code
+        return result
+
+    def __getnewargs__(self):
+        return (*self, self.phase, self.reason_code)
+
+
 class Runner:
     def __init__(self, good, project, wheelhouse, command, timeout, allow_index=False,
                  *, project_subdir=None):
@@ -51,7 +64,7 @@ class Runner:
 
     def __call__(self, changes):
         pins = apply(self.good, changes)
-        phase = "environment setup"
+        phase = "setup"
         try:
             with tempfile.TemporaryDirectory(prefix="depbisect-") as root:
                 root = pathlib.Path(root)
@@ -88,12 +101,14 @@ class Runner:
                         install += ["--no-index"]
                     if self.wheelhouse:
                         install += ["--find-links", str(self.wheelhouse)]
-                    phase = "package installation"
+                    phase = "install"
                     if run(install):
-                        return Outcome.UNKNOWN, "package installation failed"
-                phase = "dependency check"
+                        return ProbeResult(Outcome.UNKNOWN, "package installation failed",
+                                           phase, "install_failed")
+                phase = "dependency_check"
                 if run([str(python), "-m", "pip", "check"]):
-                    return Outcome.UNKNOWN, "dependency constraints are inconsistent"
+                    return ProbeResult(Outcome.UNKNOWN, "dependency constraints are inconsistent",
+                                       phase, "inconsistent_dependencies")
                 command = [str(python) if self.command[0] in ("python", "python3") else self.command[0],
                            *self.command[1:]]
                 # Windows resolves a relative executable from the caller, ignoring cwd.
@@ -104,14 +119,18 @@ class Runner:
                     and not pathlib.Path(command[0]).anchor
                 ):
                     command[0] = str(test_cwd / command[0])
-                phase = "test command"
+                phase = "test"
                 code = run(command, cwd=test_cwd)
                 if code == 0:
-                    return Outcome.PASS, "test exit 0"
+                    return ProbeResult(Outcome.PASS, "test exit 0", phase, "test_passed")
                 if code == 1:
-                    return Outcome.FAIL, "test exit 1"
-                return Outcome.UNKNOWN, f"test exit {code} (expected 0 or 1)"
+                    return ProbeResult(Outcome.FAIL, "test exit 1", phase, "test_failed")
+                return ProbeResult(Outcome.UNKNOWN, f"test exit {code} (expected 0 or 1)",
+                                   phase, "unexpected_exit")
         except subprocess.TimeoutExpired:
-            return Outcome.UNKNOWN, f"{phase} timed out"
+            label = {"setup": "environment setup", "install": "package installation",
+                     "dependency_check": "dependency check", "test": "test command"}[phase]
+            return ProbeResult(Outcome.UNKNOWN, f"{label} timed out", phase, "timeout")
         except (OSError, subprocess.SubprocessError) as exc:
-            return Outcome.UNKNOWN, type(exc).__name__
+            code = "os_error" if isinstance(exc, OSError) else "subprocess_error"
+            return ProbeResult(Outcome.UNKNOWN, type(exc).__name__, phase, code)
