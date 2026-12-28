@@ -84,7 +84,7 @@ def _probe_one(parser, args, extra):
     validate_snapshot(snapshot)
     _validate_execution_args(parser, args)
     runner = Runner(snapshot.pins, args.project, args.wheelhouse, args.test + extra,
-                    args.timeout, args.allow_index)
+                    args.timeout, args.allow_index, project_subdir=args.project_subdir)
     started = monotonic()
     outcome, reason = runner(())
     duration = monotonic() - started
@@ -124,6 +124,8 @@ def main(argv=None):
                            help="show dependency roles on each side (unknown for flat pins)")
         if name == "bisect":
             p.add_argument("--project", type=Path, required=True)
+            p.add_argument("--project-subdir", metavar="DIR",
+                           help="run the test in this relative directory of the copied project")
             p.add_argument("--wheelhouse", type=Path)
             p.add_argument("--allow-index", action="store_true")
             p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
@@ -142,6 +144,8 @@ def main(argv=None):
                    help="snapshot format (default: auto; .lock means uv, otherwise flat)")
     p.add_argument("--json", action="store_true")
     p.add_argument("--project", type=Path, required=True)
+    p.add_argument("--project-subdir", metavar="DIR",
+                   help="run the test in this relative directory of the copied project")
     p.add_argument("--wheelhouse", type=Path)
     p.add_argument("--allow-index", action="store_true")
     p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
@@ -183,7 +187,7 @@ def main(argv=None):
             if not target.parent.is_dir():
                 parser.error("--write-candidate parent directory must exist")
         runner = Runner(good, args.project, args.wheelhouse, args.test + extra,
-                        args.timeout, args.allow_index)
+                        args.timeout, args.allow_index, project_subdir=args.project_subdir)
         probe = _with_progress(runner, args.budget) if args.progress else runner
         result = isolate(changes, probe, args.budget, repeats=args.repeats)
         report = asdict(result)

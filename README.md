@@ -90,6 +90,13 @@ python -m depbisect diff good.txt bad.txt
 python -m depbisect bisect good.txt bad.txt --project ./my-test-project --wheelhouse ./trusted-wheels --execute --test python -- -m pytest -q
 ```
 
+By default, `bisect` and `probe` run tests at the root of each fresh project
+copy. For a monorepo, add `--project-subdir packages/api` before `--test` to
+run the test command in that package. It can still read shared fixtures and
+project-level configuration. Installation and dependency checks stay at the
+copied root. The path must be relative and resolve to a directory inside
+the copy. Missing and excluded directories are rejected.
+
 For both `bisect` and `probe`, pip reads `--wheelhouse` from its original path.
 If that directory is inside `--project`, each temporary project copy skips
 just that subtree. Other directories with the same name are copied as usual.
