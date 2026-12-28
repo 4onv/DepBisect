@@ -45,6 +45,27 @@ class RunnerTests(unittest.TestCase):
                         self.assertEqual(runner(()), (Outcome.PASS, "test exit 0"))
                     self.assertEqual((nested / "sample.whl").read_bytes(), b"synthetic")
 
+    def test_temporary_directory_inside_project_is_not_copied(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "project"
+            scratch = project / "scratch"
+            scratch.mkdir(parents=True)
+            (scratch / "keep.txt").write_text("keep")
+            (project / "test.py").touch()
+            runner = Runner({}, project, None, ["python", "test.py"], 10)
+
+            def check_copy(args, *, cwd, **kwargs):
+                self.assertTrue((cwd / "test.py").is_file())
+                self.assertEqual((cwd / "scratch/keep.txt").read_text(), "keep")
+                self.assertEqual(list((cwd / "scratch").iterdir()),
+                                 [cwd / "scratch/keep.txt"])
+                return CompletedProcess(args, 0)
+
+            with patch("depbisect.runner.tempfile.tempdir", str(scratch)), \
+                    patch("depbisect.runner.venv.EnvBuilder.create"), \
+                    patch("depbisect.runner.subprocess.run", side_effect=check_copy):
+                self.assertEqual(runner(()), (Outcome.PASS, "test exit 0"))
+
     def test_timeout_reasons_identify_the_phase_without_command_details(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
