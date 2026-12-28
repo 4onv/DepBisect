@@ -10,7 +10,7 @@ from .core import Outcome, apply
 EXCLUDED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".env",
             ".env.local", ".env.production", "node_modules", ".mypy_cache", ".tox",
             ".ssh", ".aws", ".npmrc", ".pypirc", "dist", "build"}
-def copy_project(source, destination, *, wheelhouse=None):
+def copy_project(source, destination, *, wheelhouse=None, temporary_root=None):
     # No symlinks, no known private/build directories; copy only source selected by caller.
     def ignore(directory, names):
         parent = pathlib.Path(directory)
@@ -19,6 +19,10 @@ def copy_project(source, destination, *, wheelhouse=None):
         # Runner resolves both paths. Prune only this child, never another directory of the same name.
         if wheelhouse is not None and parent == wheelhouse.parent:
             ignored.add(wheelhouse.name)
+        # TMPDIR can be inside the selected project; never copy this probe's
+        # own temporary directory into itself.
+        if temporary_root is not None and parent == temporary_root.parent:
+            ignored.add(temporary_root.name)
         return ignored
     shutil.copytree(source, destination, ignore=ignore)
 
@@ -36,9 +40,9 @@ class Runner:
         phase = "environment setup"
         try:
             with tempfile.TemporaryDirectory(prefix="depbisect-") as root:
-                root = pathlib.Path(root)
+                root = pathlib.Path(root).resolve()
                 work = root / "project"
-                copy_project(self.project, work, wheelhouse=self.wheelhouse)
+                copy_project(self.project, work, wheelhouse=self.wheelhouse, temporary_root=root)
                 home = root / "home"
                 home.mkdir()
                 venv_dir = root / "venv"
