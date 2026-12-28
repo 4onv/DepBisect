@@ -1,12 +1,13 @@
 """Read a deliberately small, fail-closed subset of uv's universal lockfile."""
-from dataclasses import dataclass
+from collections import deque
+from dataclasses import dataclass, field
 import hashlib
 from pathlib import Path
 import re
 import sys
 from urllib.parse import urlsplit
 
-from .core import DIST_NAME, PIN, Change, canonical, read_pins
+from .core import DIST_NAME, PIN, VERSION, Change, canonical, read_pins
 
 try:
     import tomllib
@@ -38,6 +39,7 @@ class Snapshot:
     lower_python: tuple[int, int, int] | None = None
     upper_python: tuple[int, int, int] | None = None
     direct_dependencies: frozenset[str] | None = None
+    _graph: dict[str, list[str]] | None = field(default=None, repr=False, compare=False)
 
     def role(self, name: str) -> str:
         if name not in self.pins:
@@ -45,6 +47,33 @@ class Snapshot:
         if self.direct_dependencies is None:
             return "unknown"
         return "direct" if name in self.direct_dependencies else "transitive"
+
+    def dependency_paths(self, name: str):
+        """Yield one shortest path through each parent reachable without the target."""
+        if self._graph is None or self.root_project is None:
+            raise ValueError("dependency paths require a uv lock")
+        if not DIST_NAME.fullmatch(name):
+            raise ValueError("expected a package name")
+        target = canonical(name)
+        if target not in self.pins:
+            raise ValueError(f"{target} is not a dependency in this lock")
+
+        # Visit each parent once. Never expand the target back into a cycle.
+        pending = deque([self.root_project])
+        previous = {self.root_project: None}
+        while pending:
+            parent = pending.popleft()
+            for child in sorted(self._graph[parent]):
+                if child == target:
+                    path = [target]
+                    node = parent
+                    while node is not None:
+                        path.append(node)
+                        node = previous[node]
+                    yield path[::-1]
+                elif child not in previous:
+                    previous[child] = parent
+                    pending.append(child)
 
     def detailed_diff(self, other: "Snapshot") -> tuple[DetailedChange, ...]:
         """Include role-only changes when both snapshots have a dependency graph."""
@@ -169,6 +198,8 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
         if not isinstance(name, str) or not isinstance(version, str) or not PIN.fullmatch(f"{name}=={version}"):
             reject("invalid exact package name/version")
         name = canonical(name)
+        if not VERSION.fullmatch(version):
+            reject(f"{name} is not locked to a valid PEP 440 version")
         if name in graph:
             reject(f"multiple entries for {name}")
         graph[name] = dependencies(package.get("dependencies", []), f"dependencies of {name}")
@@ -234,22 +265,35 @@ def _parse_uv(data: dict, filename: str) -> Snapshot:
             reject("virtual root metadata.requires-dist contains duplicate requirements")
         if set(root_metadata_names) != set(graph[root]):
             reject("virtual root metadata.requires-dist does not match its dependencies")
-    return Snapshot(pins, "uv", root, normalized_range, lower, upper, direct_dependencies=frozenset(graph[root]))
+    return Snapshot(
+        pins,
+        "uv",
+        root,
+        normalized_range,
+        lower,
+        upper,
+        direct_dependencies=frozenset(graph[root]),
+        _graph=graph,
+    )
 
 
-def validate_snapshot(snapshot: Snapshot) -> None:
-    """Check that the running Python can execute a supported snapshot."""
+def validate_snapshot(snapshot: Snapshot, *, python_info=None) -> None:
+    """Check the interpreter that will create the probe environment."""
     if snapshot.format == "uv":
-        current = tuple(sys.version_info[:3])
+        version = sys.version_info if python_info is None else python_info
+        current = tuple(version[:3])
         if (
-            sys.version_info.releaselevel != "final"
+            version[3] != "final"
             or current < snapshot.lower_python
             or (snapshot.upper_python is not None and current >= snapshot.upper_python)
         ):
-            raise ValueError(f"running Python {sys.version.split()[0]} does not satisfy uv lock range {snapshot.requires_python}")
+            label = (f"running Python {sys.version.split()[0]}" if python_info is None
+                     else "selected Python " + ".".join(map(str, current)))
+            raise ValueError(f"{label} does not satisfy uv lock range {snapshot.requires_python}")
 
 
-def validate_pair(good: Snapshot, bad: Snapshot, *, executing: bool = False) -> None:
+def validate_pair(good: Snapshot, bad: Snapshot, *, executing: bool = False,
+                  python_info=None) -> None:
     """Do not bisect across a different root project or supported Python range."""
     if good.format == bad.format == "uv":
         if good.root_project != bad.root_project:
@@ -260,4 +304,4 @@ def validate_pair(good: Snapshot, bad: Snapshot, *, executing: bool = False) -> 
         if good.format != bad.format:
             raise ValueError("mixed snapshot formats are ambiguous for bisect; use two uv locks or two flat snapshots")
         for snapshot in (good, bad):
-            validate_snapshot(snapshot)
+            validate_snapshot(snapshot, python_info=python_info)

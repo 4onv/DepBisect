@@ -9,9 +9,16 @@ import sys
 from time import monotonic
 from collections import Counter
 from . import __version__
-from .core import apply, diff, isolate, Outcome
-from .lockfiles import INPUT_FORMATS, read_snapshot_with_hash, validate_pair, validate_snapshot
-from .runner import Runner
+from .core import DIST_NAME, Outcome, SearchDeadline, apply, canonical, diff, isolate
+from .lockfiles import (
+    INPUT_FORMATS,
+    read_snapshot,
+    read_snapshot_with_hash,
+    validate_pair,
+    validate_snapshot,
+)
+from .runner import ProbeResult, Runner, inspect_python
+from .summary import summarize
 
 # Categories in --json-errors output. They are part of the interface, so don't rename them.
 _USAGE = "usage"
@@ -33,7 +40,19 @@ class _Parser(argparse.ArgumentParser):
         raise _InputError(self, message, category)
 
 
-def _next_step(result):
+def _package_name(value):
+    if not DIST_NAME.fullmatch(value):
+        raise argparse.ArgumentTypeError("expected a package name")
+    return canonical(value)
+
+
+def _next_step(result, *, scoped=False, time_exhausted=False):
+    if time_exhausted and result.status in ("PARTIAL", "BASELINE_NOT_PASSING", "REGRESSION_NOT_REPRODUCED"):
+        return "Search stopped at the time budget; increase --time-budget or lower --repeats. Inspect any UNKNOWN trials."
+    if scoped and result.status == "REGRESSION_NOT_REPRODUCED":
+        if result.boundary_evidence == "NOT_ATTEMPTED":
+            return "The selected changes were not attempted. Increase --budget or lower --repeats."
+        return "Check the selected changes and any UNKNOWN outcomes, or omit --include to try all changes."
     if result.status == "PARTIAL":
         steps = []
         if result.budget_skipped_removals:
@@ -41,6 +60,11 @@ def _next_step(result):
         if result.unknown_removals:
             steps.append("Check the UNKNOWN trial reasons before rerunning.")
         return " ".join(steps)
+
+    if result.status == "BASELINE_NOT_PASSING" and result.boundary_evidence == "NOT_ATTEMPTED":
+        return "Baseline was not attempted because the probe budget is smaller than --repeats; increase --budget or lower --repeats."
+    if result.status == "REGRESSION_NOT_REPRODUCED" and result.boundary_evidence == "NOT_ATTEMPTED":
+        return "Bad snapshot was not attempted because remaining probe budget is smaller than --repeats; increase --budget or lower --repeats."
 
     return {
         "FOUND": "Confirm the candidate change set in the original project, then pin or report the affected versions.",
@@ -50,7 +74,7 @@ def _next_step(result):
     }[result.status]
 
 
-def _with_progress(probe, budget):
+def _with_progress(probe, budget, deadline=None):
     # isolate calls the probe only for cache misses within budget.
     count = 0
 
@@ -59,9 +83,13 @@ def _with_progress(probe, budget):
         count += 1
         label = f"Probe {count}/{budget} (changes={len(changes)})"
         print(f"{label} started", file=sys.stderr, flush=True)
-        outcome, reason = probe(changes)
+        observation = probe(changes)
+        if deadline is not None and deadline.remaining() <= 0:
+            observation = ProbeResult(Outcome.UNKNOWN, "search time budget exhausted",
+                                      getattr(observation, "phase", None), "time_budget_exhausted")
+        outcome, reason = observation
         print(f"{label} {outcome.value}: {reason}", file=sys.stderr, flush=True)
-        return outcome, reason
+        return observation
 
     return run
 
@@ -82,16 +110,58 @@ def _validate_execution_args(parser, args):
         parser.error("timeout must be a finite number > 0")
     if args.mode == "bisect" and args.repeats < 1:
         parser.error("repeats must be a positive integer")
+    if args.mode == "bisect" and args.time_budget is not None and (
+        not math.isfinite(args.time_budget) or args.time_budget <= 0
+    ):
+        parser.error("time budget must be a finite number > 0")
 
 
-def _runtime(args):
+def _prepare_runner(args, extra, snapshot, bad=None):
+    options = {"project_subdir": args.project_subdir}
+    info = selected = None
+    if args.python is not None:
+        options["python"] = args.python.absolute()
+        info, selected = inspect_python(options["python"], args.timeout)
+    if bad is None:
+        validate_snapshot(snapshot, python_info=info)
+    else:
+        validate_pair(snapshot, bad, executing=True, python_info=info)
+    return Runner(snapshot.pins, args.project, args.wheelhouse, args.test + extra,
+                  args.timeout, args.allow_index, **options), selected
+
+
+def _runtime(args, selected):
     return {
         "depbisect_version": __version__,
-        "python_version": platform.python_version(),
-        "python_implementation": platform.python_implementation(),
-        "os": platform.system(),
-        "architecture": platform.machine(),
+        **(selected or {
+            "python_version": platform.python_version(),
+            "python_implementation": platform.python_implementation(),
+            "os": platform.system(),
+            "architecture": platform.machine(),
+        }),
         "index_mode": "allow-index" if args.allow_index else "offline",
+    }
+
+
+def _repeated_candidate(attempts, start, repeats=None):
+    """Summarize the recorded trials in one complete repeat group."""
+    counts = Counter(t.outcome for t in attempts)
+    if repeats is not None and len(attempts) < repeats:
+        aggregate, reason = Outcome.UNKNOWN, "TIME_BUDGET_EXHAUSTED"
+    elif counts[Outcome.UNKNOWN]:
+        aggregate, reason = Outcome.UNKNOWN, "UNKNOWN_ATTEMPT"
+    elif len(counts) > 1:
+        aggregate, reason = Outcome.UNKNOWN, "MIXED_OUTCOMES"
+    else:
+        aggregate, reason = attempts[0].outcome, "UNANIMOUS"
+    return {
+        "changes": [asdict(c) for c in attempts[0].changes],
+        "outcome": aggregate.value,
+        "reason": reason,
+        "attempts": len(attempts),
+        "outcomes": {outcome.value: counts[outcome] for outcome in Outcome},
+        "total_probe_seconds": math.fsum(t.duration_seconds for t in attempts),
+        "trial_indices": list(range(start, start + len(attempts))),
     }
 
 
@@ -102,16 +172,17 @@ _UV_PROJECTION_NOTE = (
 
 def _probe_one(parser, args, extra):
     snapshot, digest = read_snapshot_with_hash(args.snapshot, input_format=args.input_format)
-    validate_snapshot(snapshot)
     _validate_execution_args(parser, args)
-    runner = Runner(snapshot.pins, args.project, args.wheelhouse, args.test + extra,
-                    args.timeout, args.allow_index)
+    runner, selected = _prepare_runner(args, extra, snapshot)
     started = monotonic()
-    outcome, reason = runner(())
+    observation = runner(())
+    outcome, reason = observation
     duration = monotonic() - started
     report = {
         "status": outcome.value,
         "reason": reason,
+        "phase": getattr(observation, "phase", None),
+        "reason_code": getattr(observation, "reason_code", None),
         "probes": 1,
         "duration_seconds": duration,
         "inputs": {"snapshot_sha256": digest, "snapshot": snapshot.metadata()},
@@ -119,14 +190,24 @@ def _probe_one(parser, args, extra):
     if snapshot.format == "uv":
         report["reproducibility_note"] = _UV_PROJECTION_NOTE
     if args.json:
-        report["runtime"] = _runtime(args)
+        report["runtime"] = _runtime(args, selected)
         print(json.dumps(report, indent=2))
     else:
         print(f"Status: {outcome.value} | probes: 1 | probe time: {duration:.2f}s")
         print(f"Reason: {reason}")
+        if selected:
+            print(f"Probe interpreter {selected['python_implementation']} {selected['python_version']}")
         if "reproducibility_note" in report:
             print(report["reproducibility_note"])
     return {Outcome.PASS: 0, Outcome.FAIL: 1, Outcome.UNKNOWN: 2}[outcome]
+
+
+def _write_pins(target, pins):
+    data = "".join(f"{name}=={version}\n" for name, version in sorted(pins.items())).encode("utf-8")
+    # Create exclusively even if a file appeared after the candidate preflight.
+    with target.open("xb") as stream:
+        stream.write(data)
+    return hashlib.sha256(data).hexdigest()
 
 
 def main(argv=None):
@@ -156,6 +237,8 @@ def _run(argv):
     parser = _Parser(description="Isolate dependency regressions with reproducible tests.")
     parser.add_argument("--version", action="version", version=f"DepBisect {__version__}")
     sub = parser.add_subparsers(dest="mode", required=True)
+    p = sub.add_parser("summarize", help="format a saved bisect report as Markdown")
+    p.add_argument("report", type=Path, help="JSON file from bisect --json")
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
         p.add_argument("good", type=Path, help="known-good flat pins or .lock (uv) snapshot")
@@ -171,18 +254,34 @@ def _run(argv):
                            help="exit 1 if differences are found (0 identical, 2 invalid input)")
         if name == "bisect":
             p.add_argument("--project", type=Path, required=True)
+            p.add_argument("--project-subdir", metavar="DIR",
+                           help="run the test in this relative directory of the copied project")
+            p.add_argument("--python", type=Path, metavar="PATH",
+                           help="trusted local Python executable for fresh probe environments")
             p.add_argument("--wheelhouse", type=Path)
             p.add_argument("--allow-index", action="store_true")
             p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
             p.add_argument("--write-candidate", type=Path, metavar="FILE",
                            help="export observed failing pins to a new flat snapshot (FOUND or PARTIAL)")
+            p.add_argument("--include", action="append", type=_package_name, metavar="NAME",
+                           help="only vary this package's change (repeat for multiple packages)")
             p.add_argument("--budget", type=int, default=64)
+            p.add_argument("--time-budget", type=float, metavar="SECONDS",
+                           help="total monotonic search time allowance; subprocess timeouts are capped by time remaining")
+            p.add_argument("--find-disjoint", action="store_true",
+                           help="search residual changes for additional failing groups under the same budgets")
             p.add_argument("--repeats", type=int, default=1,
                            help="run each candidate N times; mixed/UNKNOWN results are UNKNOWN (default: 1)")
             p.add_argument("--progress", action="store_true", help="show live probe progress on stderr")
             p.add_argument("--timeout", type=float, default=120)
             p.add_argument("--test", nargs="+", required=True,
                            help="test executable and arguments; 0=pass, 1=fail, other=unknown; use -- before dash-prefixed test args")
+    p = sub.add_parser("export-pins", help="convert a supported uv lock to flat pins without running probes")
+    p.add_argument("snapshot", type=Path, help="uv lock to read, regardless of filename")
+    p.add_argument("-o", "--output", type=Path, required=True, metavar="FILE", help="new flat snapshot file")
+    p = sub.add_parser("explain", help="show why a uv lock includes a package")
+    p.add_argument("snapshot", type=Path, help="uv lock to inspect")
+    p.add_argument("package", help="dependency name")
     p = sub.add_parser("probe")
     p.add_argument("snapshot", type=Path, help="flat pins or uv snapshot to probe once")
     p.add_argument("--input-format", choices=INPUT_FORMATS, default="auto",
@@ -190,6 +289,10 @@ def _run(argv):
     p.add_argument("--json", action="store_true")
     _add_json_errors(p)
     p.add_argument("--project", type=Path, required=True)
+    p.add_argument("--project-subdir", metavar="DIR",
+                   help="run the test in this relative directory of the copied project")
+    p.add_argument("--python", type=Path, metavar="PATH",
+                   help="trusted local Python executable for fresh probe environments")
     p.add_argument("--wheelhouse", type=Path)
     p.add_argument("--allow-index", action="store_true")
     p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
@@ -203,11 +306,32 @@ def _run(argv):
         argv = argv[:split]
     args = parser.parse_args(argv)
     try:
+        if args.mode == "export-pins":
+            if extra:
+                parser.error("unexpected test arguments")
+            snapshot = read_snapshot(args.snapshot, input_format="uv")
+            digest = _write_pins(args.output, snapshot.pins)
+            print(f"Exported {len(snapshot.pins)} pins to {args.output}")
+            print(f"Snapshot SHA-256: {digest}")
+            return 0
+        if args.mode == "explain":
+            if extra:
+                parser.error("unexpected test arguments")
+            snapshot = read_snapshot(args.snapshot, input_format="uv")
+            for path in snapshot.dependency_paths(args.package):
+                print(" -> ".join(path))
+            return 0
         if args.mode == "probe":
             return _probe_one(parser, args, extra)
+        if args.mode == "summarize":
+            if extra:
+                parser.error("unexpected test arguments")
+            print(summarize(args.report))
+            return 0
         good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
         bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
-        validate_pair(good_snapshot, bad_snapshot, executing=args.mode == "bisect")
+        if args.mode == "diff":
+            validate_pair(good_snapshot, bad_snapshot)
         good, bad = good_snapshot.pins, bad_snapshot.pins
         if args.mode == "diff" and args.detailed:
             changes = good_snapshot.detailed_diff(bad_snapshot)
@@ -223,19 +347,41 @@ def _run(argv):
                 print("\n".join(map(str, changes)) or "No dependency changes")
             return 1 if args.fail_on_changes and changes else 0
         _validate_execution_args(parser, args)
+        scope = None
+        if args.include:
+            included = set(args.include)
+            missing = included.difference(c.name for c in changes)
+            if missing:
+                parser.error(f"--include has no change for {', '.join(sorted(missing))}")
+            scope = {"included": sorted(included), "total_changes": len(changes)}
+            changes = tuple(c for c in changes if c.name in included)
         if args.write_candidate is not None:
             target = args.write_candidate
             if target.exists() or target.is_symlink():
                 parser.error("--write-candidate must name a new file; existing files are not overwritten", _PATH)
             if not target.parent.is_dir():
                 parser.error("--write-candidate parent directory must exist", _PATH)
-        runner = Runner(good, args.project, args.wheelhouse, args.test + extra,
-                        args.timeout, args.allow_index)
-        probe = _with_progress(runner, args.budget) if args.progress else runner
-        result = isolate(changes, probe, args.budget, repeats=args.repeats)
+        runner, selected = _prepare_runner(args, extra, good_snapshot, bad_snapshot)
+        # The wall-clock search begins after input/interpreter preflight.
+        deadline = SearchDeadline(args.time_budget) if args.time_budget is not None else None
+        deadline_options = {"deadline": deadline} if deadline is not None else {}
+        if deadline is not None:
+            runner.deadline = deadline
+        probe = _with_progress(runner, args.budget, deadline) if args.progress else runner
+        result = isolate(changes, probe, args.budget, repeats=args.repeats,
+                         find_disjoint=args.find_disjoint, **deadline_options)
+        time_exhausted = deadline is not None and deadline.remaining() <= 0
         report = asdict(result)
+        if not args.find_disjoint:
+            report.pop("disjoint_search", None)
+        else:
+            report["disjoint_search"]["note"] = (
+                "Only disjoint residuals are searched; passing residuals do not exclude other failures."
+            )
+        if scope:
+            report["scope"] = scope
         if args.json:
-            report["runtime"] = _runtime(args)
+            report["runtime"] = _runtime(args, selected)
         report["inputs"] = {
             "good_sha256": good_sha256,
             "bad_sha256": bad_sha256,
@@ -253,22 +399,20 @@ def _run(argv):
                 trial.reason for trial in result.trials if trial.outcome.value == "UNKNOWN"
             )),
         }
+        if deadline is not None:
+            report["summary"]["time_budget_seconds"] = args.time_budget
+            report["summary"]["search_elapsed_seconds"] = deadline.elapsed()
+            report["summary"]["time_budget_exhausted"] = time_exhausted
         if args.repeats > 1:
             # Core records every execution, grouped contiguously by candidate.
             groups = []
             for start in range(0, len(result.trials), args.repeats):
                 attempts = result.trials[start:start + args.repeats]
-                outcomes = [t.outcome for t in attempts]
-                aggregate = outcomes[0] if all(o == outcomes[0] for o in outcomes) else Outcome.UNKNOWN
-                groups.append({
-                    "changes": [asdict(c) for c in attempts[0].changes],
-                    "outcome": aggregate.value,
-                    "trial_indices": list(range(start, start + len(attempts))),
-                })
+                groups.append(_repeated_candidate(attempts, start, args.repeats))
             report["repeated_candidates"] = groups
             report["summary"]["repeats"] = args.repeats
             report["summary"]["remaining_budget"] = args.budget - len(result.trials)
-        report["next_step"] = _next_step(result)
+        report["next_step"] = _next_step(result, scoped=bool(scope), time_exhausted=time_exhausted)
         if args.repeats > 1 and result.status != "FOUND":
             report["next_step"] += " Inspect repeated candidate outcomes and allow sufficient budget for all repetitions."
         if good_snapshot.format == "uv":
@@ -282,17 +426,13 @@ def _run(argv):
             )
             if observed_failure:
                 pins = apply(good, result.changes)
-                # Exclusive creation also protects against a target created
-                # while probes were running, including a dangling symlink.
-                snapshot_bytes = "".join(f"{name}=={version}\n" for name, version in sorted(pins.items())).encode("utf-8")
-                with args.write_candidate.open("xb") as stream:
-                    stream.write(snapshot_bytes)
+                digest = _write_pins(args.write_candidate, pins)
                 report["candidate_export"] = {
                     "status": "WRITTEN",
                     "package_count": len(pins),
                     "one_minimal": result.one_minimal,
                     "format": "flat-pins",
-                    "snapshot_sha256": hashlib.sha256(snapshot_bytes).hexdigest(),
+                    "snapshot_sha256": digest,
                 }
             else:
                 report["candidate_export"] = {
@@ -304,9 +444,19 @@ def _run(argv):
         else:
             print(f"Status: {result.status} | probes: {len(result.trials)} | verified 1-minimal: {result.one_minimal}"
                   f" | probe time: {report['summary']['total_probe_seconds']:.2f}s")
+            if selected:
+                print(f"Probe interpreter {selected['python_implementation']} {selected['python_version']}")
+            if deadline is not None:
+                state = "exhausted" if time_exhausted else "not exhausted"
+                print(f"Search time: {report['summary']['search_elapsed_seconds']:.2f}s / {args.time_budget:g}s ({state})")
+            if result.boundary_evidence:
+                print(f"Boundary evidence: {result.boundary_evidence}")
             print(
                 "Outcomes: " + ", ".join(f"{outcome}={count}" for outcome, count in report["summary"]["outcomes"].items())
             )
+            if scope:
+                print(f"Search limited to {', '.join(scope['included'])} "
+                      f"({len(changes)} of {scope['total_changes']} changes).")
             if args.repeats > 1:
                 aggregates = Counter(g["outcome"] for g in report["repeated_candidates"])
                 print(f"Repeats: {args.repeats}; candidate outcomes: " +
@@ -317,6 +467,17 @@ def _run(argv):
                 print("Removals returning UNKNOWN: " + ", ".join(result.unknown_removals))
             if result.budget_skipped_removals:
                 print("Removals skipped (budget exhausted): " + ", ".join(result.budget_skipped_removals))
+            if result.disjoint_search is not None:
+                for number, group in enumerate(result.disjoint_search.groups, 1):
+                    print(f"Group {number}: verified 1-minimal: {group.one_minimal}")
+                    for change in group.changes:
+                        print(f"  {change}")
+                    if group.unknown_removals:
+                        print(f"  UNKNOWN removals: {', '.join(group.unknown_removals)}")
+                    if group.budget_skipped_removals:
+                        print(f"  Skipped removals: {', '.join(group.budget_skipped_removals)}")
+                print(f"Disjoint search stop: {result.disjoint_search.stop_reason}")
+                print(report["disjoint_search"]["note"])
             for trial in result.trials:
                 print(f"  {trial.outcome.value:7} [{', '.join(c.name for c in trial.changes) or 'baseline'}] "
                       f"{trial.reason} ({trial.duration_seconds:.2f}s)")

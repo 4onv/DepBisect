@@ -44,6 +44,27 @@ class Core(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, ":2: expected an exact name==version pin"):
                 read_pins(p)
 
+    def test_pep440_versions_are_kept_as_written(self):
+        versions = ("2026.12", "1!2.0", "1.0a1", "1.0rc1", "1.0.post2", "1.0-1", "1.0.dev3",
+                    "1!1.0rc1.post2.dev3+cu121", "1.0+ubuntu.1", "1.0-Alpha.1", "v1.0")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "pins"
+            p.write_text("".join(f"pkg{i}=={version}\n" for i, version in enumerate(versions)))
+            self.assertEqual(read_pins(p), {f"pkg{i}": version for i, version in enumerate(versions)})
+
+    def test_malformed_versions_report_file_and_line(self):
+        versions = ("1!!2", "1!", "1..2", "1.", "latest", "1.0-x", "1.0+", "1.0+a..b",
+                    "1.0rc1rc2", "1.0.dev1.post1", "2004d")
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "pins"
+            for version in versions:
+                with self.subTest(version=version):
+                    p.write_text(f"# comment\ngood==1.0\nFoo_bar=={version}  # pinned\n")
+                    with self.assertRaises(ValueError) as caught:
+                        read_pins(p)
+                    self.assertEqual(str(caught.exception),
+                                     f"{p}:3: foo-bar is not pinned to a valid PEP 440 version")
+
     def setUp(self):
         self.changes = tuple(Change(str(i),"1","2") for i in range(8))
     def test_interaction(self):
@@ -96,9 +117,44 @@ class Core(unittest.TestCase):
     def test_baseline(self):
         r = isolate(self.changes,lambda c:(Outcome.FAIL,""))
         self.assertEqual(r.status,"BASELINE_NOT_PASSING")
+        self.assertEqual(r.boundary_evidence,"OBSERVED_FAIL")
+    def test_baseline_zero_probe_budget_lt_repeats(self):
+        calls = 0
+        def probe(c):
+            nonlocal calls
+            calls += 1
+            return (Outcome.PASS, "ok")
+        r = isolate(self.changes, probe, budget=2, repeats=3)
+        self.assertEqual(r.status, "BASELINE_NOT_PASSING")
+        self.assertEqual(r.boundary_evidence, "NOT_ATTEMPTED")
+        self.assertEqual(r.trials, [])
+        self.assertEqual(calls, 0)
+    def test_baseline_observed_unknown_and_mixed_repeats(self):
+        r = isolate(self.changes, lambda c: (Outcome.UNKNOWN, "timeout"))
+        self.assertEqual(r.status, "BASELINE_NOT_PASSING")
+        self.assertEqual(r.boundary_evidence, "OBSERVED_UNKNOWN")
+        outcomes = iter([(Outcome.PASS, "ok"), (Outcome.FAIL, "flaky")])
+        r_mixed = isolate(self.changes, lambda c: next(outcomes), budget=4, repeats=2)
+        self.assertEqual(r_mixed.status, "BASELINE_NOT_PASSING")
+        self.assertEqual(r_mixed.boundary_evidence, "OBSERVED_UNKNOWN")
+        self.assertEqual(len(r_mixed.trials), 2)
     def test_not_reproduced(self):
         r = isolate(self.changes,lambda c:(Outcome.PASS,""))
         self.assertEqual(r.status,"REGRESSION_NOT_REPRODUCED")
+        self.assertEqual(r.boundary_evidence,"OBSERVED_PASS")
+    def test_regression_not_attempted_and_mixed_repeats(self):
+        r_skip = isolate(self.changes, lambda c: (Outcome.PASS, "ok"), budget=2, repeats=2)
+        self.assertEqual(r_skip.status, "REGRESSION_NOT_REPRODUCED")
+        self.assertEqual(r_skip.boundary_evidence, "NOT_ATTEMPTED")
+        self.assertEqual(len(r_skip.trials), 2)
+        seq = iter([
+            (Outcome.PASS, "ok"), (Outcome.PASS, "ok"),
+            (Outcome.FAIL, "bad"), (Outcome.PASS, "flaky"),
+        ])
+        r_mixed = isolate(self.changes, lambda c: next(seq), budget=4, repeats=2)
+        self.assertEqual(r_mixed.status, "REGRESSION_NOT_REPRODUCED")
+        self.assertEqual(r_mixed.boundary_evidence, "OBSERVED_UNKNOWN")
+        self.assertEqual(len(r_mixed.trials), 4)
     def test_empty(self):
         r = isolate((),lambda c:(Outcome.PASS,""))
         self.assertEqual(r.status,"NO_CHANGES")
