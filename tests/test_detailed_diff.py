@@ -35,6 +35,52 @@ wheels = [{{ url = "https://files.pythonhosted.org/{name}-{version}-py3-none-any
     return text
 
 
+@unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
+class ExplainTests(unittest.TestCase):
+    def explain(self, text, package):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "uv.lock"
+            path.write_text(text, encoding="utf-8")
+            output = io.StringIO()
+            with (
+                patch("depbisect.__main__.Runner") as runner,
+                contextlib.redirect_stdout(output),
+            ):
+                self.assertEqual(main(["explain", str(path), package]), 0)
+                runner.assert_not_called()
+            return output.getvalue().splitlines()
+
+    def test_direct_and_transitive_paths_with_cycles(self):
+        packages = [
+            ("z", "1", ["shared", "lib-x"]),
+            ("a", "1", ["shared"]),
+            ("shared", "1", ["a", "LIB_X"]),
+            ("lib-x", "1", ["child"]),
+            ("child", "1", ["lib-x"]),
+        ]
+        roots = ["z", "lib-x", "a"]
+        expected = ["app -> lib-x", "app -> z -> lib-x", "app -> a -> shared -> lib-x"]
+        text = lock(roots, packages)
+        reordered = lock(roots[::-1], packages[::-1])
+        self.assertEqual(self.explain(text, "Lib.X"), expected)
+        self.assertEqual(self.explain(reordered, "lib-x"), expected)
+        self.assertEqual(self.explain(text, "child"), ["app -> lib-x -> child"])
+
+    def test_absent_package_and_invalid_lock(self):
+        for text, message in [
+            (lock(["one"], [("one", "1", [])]), "missing is not a dependency"),
+            (lock(["missing"], []), "dependency closure is incomplete"),
+        ]:
+            error = io.StringIO()
+            with (
+                self.assertRaises(SystemExit) as exc,
+                contextlib.redirect_stderr(error),
+            ):
+                self.explain(text, "missing")
+            self.assertEqual(exc.exception.code, 2)
+            self.assertIn(message, error.getvalue())
+
+
 class DetailedDiff(unittest.TestCase):
     def compare(self, good, bad, *options, expected_exit=0):
         with tempfile.TemporaryDirectory() as directory:

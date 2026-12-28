@@ -7,7 +7,8 @@ import unittest
 from unittest.mock import patch
 
 from depbisect.__main__ import main
-from depbisect.core import Outcome, ProbeResult
+from depbisect.core import Outcome
+from depbisect.runner import ProbeResult
 
 
 class ProgressTests(unittest.TestCase):
@@ -23,7 +24,8 @@ class ProgressTests(unittest.TestCase):
             def probe(changes):
                 starts.append(stderr.getvalue().splitlines())
                 if len(changes) == 2:
-                    return ProbeResult(Outcome.FAIL, "test exit 1", {"setup": 0.125, "test": 0.25})
+                    return ProbeResult(Outcome.FAIL, "test exit 1", "test", "test_failed",
+                                       {"setup": 0.125, "test": 0.25})
                 return Outcome.PASS, "test exit 0"
 
             # Leave gaps between probes so the total excludes time spent searching.

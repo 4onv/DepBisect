@@ -9,7 +9,8 @@ from unittest.mock import patch
 
 from depbisect import lockfiles
 from depbisect.__main__ import main
-from depbisect.core import Outcome, ProbeResult
+from depbisect.core import Outcome
+from depbisect.runner import ProbeResult
 
 
 class SingleProbe(unittest.TestCase):
@@ -40,7 +41,8 @@ class SingleProbe(unittest.TestCase):
                     code = main(self.args("--execute", "--wheelhouse", str(self.root), "--json"))
                 self.assertEqual(code, expected)
                 runner.assert_called_once_with({"foo-bar": "2"}, self.root, self.root,
-                                               ["python", "-m", "pytest", "-q"], 120, False)
+                                               ["python", "-m", "pytest", "-q"], 120, False,
+                                               project_subdir=None)
                 runner.return_value.assert_called_once_with(())
                 report = json.loads(output.getvalue())
                 self.assertEqual(report["status"], outcome.value)
@@ -57,7 +59,7 @@ class SingleProbe(unittest.TestCase):
         phases = {"setup": 0.25, "install": 0.125}
         with patch("depbisect.__main__.Runner") as runner, contextlib.redirect_stdout(output):
             runner.return_value.return_value = ProbeResult(
-                Outcome.UNKNOWN, "package installation timed out", phases)
+                Outcome.UNKNOWN, "package installation timed out", "install", "timeout", phases)
             self.assertEqual(main(self.args("--execute", "--allow-index", "--json")), 2)
         report = json.loads(output.getvalue())
         self.assertEqual(report["phase_seconds"], phases)
@@ -70,7 +72,8 @@ class SingleProbe(unittest.TestCase):
             code = main(self.args("--execute", "--allow-index", "--timeout", "0.25"))
         self.assertEqual(code, 1)
         runner.assert_called_once_with({"foo-bar": "2"}, self.root, None,
-                                       ["python", "-m", "pytest", "-q"], 0.25, True)
+                                       ["python", "-m", "pytest", "-q"], 0.25, True,
+                                       project_subdir=None)
         runner.return_value.assert_called_once_with(())
         self.assertIn("Status: FAIL | probes: 1", output.getvalue())
         self.assertIn("Reason: test exit 1", output.getvalue())
