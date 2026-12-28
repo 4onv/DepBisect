@@ -64,6 +64,8 @@ class JsonErrorTests(unittest.TestCase):
              self.bisect(*offline, "--write-candidate", self.good)),
             ("candidate parent missing", "path", "parent directory must exist",
              self.bisect(*offline, "--write-candidate", str(Path(self.missing) / "out.txt"))),
+            ("missing interpreter", "path", "--python must point to",
+             self.probe(*offline, "--python", self.missing)),
             ("no permission to execute", "usage", "--execute", self.bisect("--allow-index")),
             ("no package source", "usage", "--wheelhouse", self.probe("--execute")),
             ("bad budget", "usage", "budget must be >= 2", self.bisect(*offline, "--budget", "1")),
@@ -99,6 +101,33 @@ class JsonErrorTests(unittest.TestCase):
                 self.assertEqual((code, stdout, started), (2, "", False))
                 self.assertTrue(stderr.startswith("usage: "))
                 self.assertTrue(stderr.endswith(f"error: {message}\n"))
+
+    def test_shortened_flag_reports_json_too(self):
+        missing_wheelhouse = self.probe("--execute", "--wheelhouse", self.missing)
+        for argv in (["diff", self.good, self.malformed], ["diff", self.good], missing_wheelhouse):
+            full = self.run_main(*self.with_flag(argv))
+            self.assertIn("error", json.loads(full[1]))
+            for flag in ("--json-", "--json-e", "--json-err", "--json-error"):
+                with self.subTest(command=argv[0], flag=flag):
+                    self.assertEqual(self.run_main(argv[0], flag, *argv[1:]), full)
+        # Before the command the flag is unknown, but it still shows what the caller reads.
+        code, stdout, stderr, _ = self.run_main("--json-err", "diff")
+        self.assertEqual((code, stderr), (2, ""))
+        self.assertEqual(json.loads(stdout)["error"]["category"], "usage")
+
+    def test_json_flag_alone_keeps_errors_on_stderr(self):
+        code, stdout, stderr, _ = self.run_main("diff", self.good, self.malformed, "--json")
+        self.assertEqual((code, stdout), (2, ""))
+        self.assertIn("malformed.txt:2: expected an exact", stderr)
+
+    def test_project_subdir_error_is_a_path_error(self):
+        argv = self.probe("--execute", "--allow-index", "--json-errors", "--project-subdir", "missing")
+        with contextlib.redirect_stdout(io.StringIO()) as output, self.assertRaises(SystemExit) as caught:
+            main(argv)
+        self.assertEqual(caught.exception.code, 2)
+        error = json.loads(output.getvalue())["error"]
+        self.assertEqual(error["category"], "path")
+        self.assertIn("--project-subdir", error["message"])
 
     def test_flag_after_the_separator_belongs_to_the_test_command(self):
         code, stdout, stderr, _ = self.run_main(*self.probe("--execute"), "--", "--json-errors")

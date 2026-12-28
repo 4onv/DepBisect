@@ -116,18 +116,25 @@ def _validate_execution_args(parser, args):
         parser.error("time budget must be a finite number > 0")
 
 
-def _prepare_runner(args, extra, snapshot, bad=None):
+def _prepare_runner(parser, args, extra, snapshot, bad=None):
     options = {"project_subdir": args.project_subdir}
     info = selected = None
     if args.python is not None:
         options["python"] = args.python.absolute()
-        info, selected = inspect_python(options["python"], args.timeout)
+        try:
+            info, selected = inspect_python(options["python"], args.timeout)
+        except ValueError as exc:
+            parser.error(str(exc), _PATH)
     if bad is None:
         validate_snapshot(snapshot, python_info=info)
     else:
         validate_pair(snapshot, bad, executing=True, python_info=info)
-    return Runner(snapshot.pins, args.project, args.wheelhouse, args.test + extra,
-                  args.timeout, args.allow_index, **options), selected
+    try:
+        runner = Runner(snapshot.pins, args.project, args.wheelhouse, args.test + extra,
+                        args.timeout, args.allow_index, **options)
+    except ValueError as exc:
+        parser.error(str(exc), _PATH)
+    return runner, selected
 
 
 def _runtime(args, selected):
@@ -173,7 +180,7 @@ _UV_PROJECTION_NOTE = (
 def _probe_one(parser, args, extra):
     snapshot, digest = read_snapshot_with_hash(args.snapshot, input_format=args.input_format)
     _validate_execution_args(parser, args)
-    runner, selected = _prepare_runner(args, extra, snapshot)
+    runner, selected = _prepare_runner(parser, args, extra, snapshot)
     started = monotonic()
     observation = runner(())
     outcome, reason = observation
@@ -218,7 +225,7 @@ def main(argv=None):
         # Look at the raw arguments, because parsing them may be what failed.
         # Anything after "--" belongs to the test command.
         own_args = argv[:argv.index("--")] if "--" in argv else argv
-        if "--json-errors" not in own_args:
+        if not any(map(_is_json_errors, own_args)):
             argparse.ArgumentParser.error(exc.parser, str(exc))
         print(json.dumps({"error": {
             "category": exc.category,
@@ -226,6 +233,11 @@ def main(argv=None):
             "exit_code": 2,
         }}, indent=2))
         raise SystemExit(2) from None
+
+
+def _is_json_errors(arg):
+    # argparse also accepts a shortened option, such as --json-err.
+    return arg.startswith("--json-") and "--json-errors".startswith(arg)
 
 
 def _add_json_errors(parser):
@@ -361,7 +373,7 @@ def _run(argv):
                 parser.error("--write-candidate must name a new file; existing files are not overwritten", _PATH)
             if not target.parent.is_dir():
                 parser.error("--write-candidate parent directory must exist", _PATH)
-        runner, selected = _prepare_runner(args, extra, good_snapshot, bad_snapshot)
+        runner, selected = _prepare_runner(parser, args, extra, good_snapshot, bad_snapshot)
         # The wall-clock search begins after input/interpreter preflight.
         deadline = SearchDeadline(args.time_budget) if args.time_budget is not None else None
         deadline_options = {"deadline": deadline} if deadline is not None else {}
