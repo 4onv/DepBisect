@@ -17,7 +17,7 @@ from .lockfiles import (
     validate_pair,
     validate_snapshot,
 )
-from .runner import Runner
+from .runner import Runner, inspect_python
 from .summary import summarize
 
 
@@ -87,13 +87,29 @@ def _validate_execution_args(parser, args):
         parser.error("repeats must be a positive integer")
 
 
-def _runtime(args):
+def _prepare_runner(args, extra, snapshot, bad=None):
+    options = {"project_subdir": args.project_subdir}
+    info = selected = None
+    if args.python is not None:
+        options["python"] = args.python.absolute()
+        info, selected = inspect_python(options["python"], args.timeout)
+    if bad is None:
+        validate_snapshot(snapshot, python_info=info)
+    else:
+        validate_pair(snapshot, bad, executing=True, python_info=info)
+    return Runner(snapshot.pins, args.project, args.wheelhouse, args.test + extra,
+                  args.timeout, args.allow_index, **options), selected
+
+
+def _runtime(args, selected):
     return {
         "depbisect_version": __version__,
-        "python_version": platform.python_version(),
-        "python_implementation": platform.python_implementation(),
-        "os": platform.system(),
-        "architecture": platform.machine(),
+        **(selected or {
+            "python_version": platform.python_version(),
+            "python_implementation": platform.python_implementation(),
+            "os": platform.system(),
+            "architecture": platform.machine(),
+        }),
         "index_mode": "allow-index" if args.allow_index else "offline",
     }
 
@@ -125,10 +141,8 @@ _UV_PROJECTION_NOTE = (
 
 def _probe_one(parser, args, extra):
     snapshot, digest = read_snapshot_with_hash(args.snapshot, input_format=args.input_format)
-    validate_snapshot(snapshot)
     _validate_execution_args(parser, args)
-    runner = Runner(snapshot.pins, args.project, args.wheelhouse, args.test + extra,
-                    args.timeout, args.allow_index, project_subdir=args.project_subdir)
+    runner, selected = _prepare_runner(args, extra, snapshot)
     started = monotonic()
     outcome, reason = runner(())
     duration = monotonic() - started
@@ -142,11 +156,13 @@ def _probe_one(parser, args, extra):
     if snapshot.format == "uv":
         report["reproducibility_note"] = _UV_PROJECTION_NOTE
     if args.json:
-        report["runtime"] = _runtime(args)
+        report["runtime"] = _runtime(args, selected)
         print(json.dumps(report, indent=2))
     else:
         print(f"Status: {outcome.value} | probes: 1 | probe time: {duration:.2f}s")
         print(f"Reason: {reason}")
+        if selected:
+            print(f"Probe interpreter {selected['python_implementation']} {selected['python_version']}")
         if "reproducibility_note" in report:
             print(report["reproducibility_note"])
     return {Outcome.PASS: 0, Outcome.FAIL: 1, Outcome.UNKNOWN: 2}[outcome]
@@ -182,6 +198,8 @@ def main(argv=None):
             p.add_argument("--project", type=Path, required=True)
             p.add_argument("--project-subdir", metavar="DIR",
                            help="run the test in this relative directory of the copied project")
+            p.add_argument("--python", type=Path, metavar="PATH",
+                           help="trusted local Python executable for fresh probe environments")
             p.add_argument("--wheelhouse", type=Path)
             p.add_argument("--allow-index", action="store_true")
             p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
@@ -210,6 +228,8 @@ def main(argv=None):
     p.add_argument("--project", type=Path, required=True)
     p.add_argument("--project-subdir", metavar="DIR",
                    help="run the test in this relative directory of the copied project")
+    p.add_argument("--python", type=Path, metavar="PATH",
+                   help="trusted local Python executable for fresh probe environments")
     p.add_argument("--wheelhouse", type=Path)
     p.add_argument("--allow-index", action="store_true")
     p.add_argument("--execute", action="store_true", help="explicitly authorize trusted code execution")
@@ -248,7 +268,8 @@ def main(argv=None):
             return 0
         good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
         bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
-        validate_pair(good_snapshot, bad_snapshot, executing=args.mode == "bisect")
+        if args.mode == "diff":
+            validate_pair(good_snapshot, bad_snapshot)
         good, bad = good_snapshot.pins, bad_snapshot.pins
         if args.mode == "diff" and args.detailed:
             changes = good_snapshot.detailed_diff(bad_snapshot)
@@ -278,15 +299,14 @@ def main(argv=None):
                 parser.error("--write-candidate must name a new file; existing files are not overwritten")
             if not target.parent.is_dir():
                 parser.error("--write-candidate parent directory must exist")
-        runner = Runner(good, args.project, args.wheelhouse, args.test + extra,
-                        args.timeout, args.allow_index, project_subdir=args.project_subdir)
+        runner, selected = _prepare_runner(args, extra, good_snapshot, bad_snapshot)
         probe = _with_progress(runner, args.budget) if args.progress else runner
         result = isolate(changes, probe, args.budget, repeats=args.repeats)
         report = asdict(result)
         if scope:
             report["scope"] = scope
         if args.json:
-            report["runtime"] = _runtime(args)
+            report["runtime"] = _runtime(args, selected)
         report["inputs"] = {
             "good_sha256": good_sha256,
             "bad_sha256": bad_sha256,
@@ -345,6 +365,8 @@ def main(argv=None):
         else:
             print(f"Status: {result.status} | probes: {len(result.trials)} | verified 1-minimal: {result.one_minimal}"
                   f" | probe time: {report['summary']['total_probe_seconds']:.2f}s")
+            if selected:
+                print(f"Probe interpreter {selected['python_implementation']} {selected['python_version']}")
             if result.boundary_evidence:
                 print(f"Boundary evidence: {result.boundary_evidence}")
             print(

@@ -100,6 +100,13 @@ project-level configuration. Installation and dependency checks stay at the
 copied root. The path must be relative and resolve to a directory inside
 the copy. Missing and excluded directories are rejected.
 
+By default, the Python running DepBisect creates each fresh virtual
+environment. To test another installed version, pass a trusted executable
+path such as `--python /opt/python3.12/bin/python` before `--test` on
+`probe` or `bisect`. Use `--test python` to run the environment's Python.
+DepBisect checks the executable after `--execute` and reports the selected
+runtime in `--json`. It never downloads Python or searches `PATH` for it.
+
 For both `bisect` and `probe`, pip reads `--wheelhouse` from its original path.
 If that directory is inside `--project`, each temporary project copy skips
 just that subtree. Other directories with the same name are copied as usual.
@@ -292,8 +299,9 @@ markers, extras, dependency groups, editable/workspace packages, alternative
 indexes, git/local/URL sources, and unknown lock features are rejected instead
 of guessed. Export a flat platform-specific dependency closure in these cases.
 Use the same project and Python range for both locks; mixed formats can be
-compared with `diff` but cannot be executed by `bisect`. Running Python must
-satisfy the lock range.
+compared with `diff` but cannot be executed by `bisect`. The probe interpreter must
+satisfy the lock range. DepBisect itself still needs Python 3.11+ to read
+uv locks, even if `--python` selects an older version for the tests.
 
 This is a **name/version projection**, not `uv sync`: uv artifact hashes, source
 URLs, and wheel selection are not enforced during installation. Use a trusted
