@@ -212,6 +212,19 @@ python -m depbisect diff tests/fixtures/good.uv.lock tests/fixtures/bad.uv.lock
 python -m depbisect bisect old.uv.lock new.uv.lock --project ./my-test-project --wheelhouse ./trusted-wheels --execute --test python -- -m pytest -q
 ```
 
+To save just the pins from one supported uv lock, use Python 3.11 or newer.
+The command reads uv TOML regardless of the input filename.
+
+```bash
+python -m depbisect export-pins tests/fixtures/good.uv.lock --output pins.txt
+```
+
+This writes `certifi==2025.8.3` and `idna==3.10` on separate lines. The
+virtual project is omitted. The output uses sorted, normalized package names,
+UTF-8 and LF line endings. The printed SHA-256 covers those exact bytes.
+Choose a new file in an existing directory. Invalid locks and existing
+destinations produce exit code 2. Export works offline and runs no probes.
+
 Both `diff` and `bisect` accept `--input-format {auto,flat,uv}`. The default
 `auto` detects each snapshot by filename: `.lock` is uv (case-insensitive), and
 other suffixes are flat pins. When both input files use a different naming
