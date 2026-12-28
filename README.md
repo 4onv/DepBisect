@@ -75,6 +75,34 @@ Unlike `git bisect`, which usually searches project commits, DepBisect varies
 the package versions while keeping a selected copy of your project fixed.
 It is not a dependency resolver, vulnerability scanner or security sandbox.
 
+## Versioned JSON reports
+
+Existing `diff --json`, `probe --json` and `bisect --json` output remains unchanged.
+To opt in to a stable machine-readable contract, add `--report-version 1`:
+
+```bash
+python -m depbisect diff good.txt bad.txt --json --report-version 1
+```
+
+Every version 1 result has the envelope `{"schema_version": 1, "mode": "diff",
+"report": [...]}`. The `mode` is `diff`, `probe`, or `bisect`, and `report`
+contains the corresponding legacy JSON payload (a list for diff, an object
+for probe and bisect). The version is an integer independent of the package
+version. Requesting an unsupported version or omitting `--json` is an input
+error. Invalid-input output requested via `--json-errors` retains its separate,
+existing error shape; it is not a result report. Forwarded test arguments after
+`--` are not interpreted as DepBisect options. Exit statuses are unchanged.
+`summarize` accepts both plain and version 1 bisect reports.
+
+Compatibility policy: within a schema version, existing documented fields,
+types and meanings will not be removed, renamed or changed incompatibly.
+Optional additive fields may appear; consumers should ignore fields they do
+not recognize and check `schema_version` and `mode` before reading the payload.
+A breaking change requires a new schema version; unsupported versions are
+rejected instead of silently interpreted. Human-readable reasons, timing
+values and interpreter metadata are observations, not stable identifiers.
+Fixtures under `tests/fixtures/reports/` show representative version 1 results.
+
 ## Capture installed versions
 
 Run this with the Python interpreter for each environment, using a different
@@ -116,6 +144,15 @@ project-level configuration. Installation and dependency checks stay at the
 copied root. The path must be relative and resolve to a directory inside
 the copy. Missing and excluded directories are rejected.
 
+To avoid copying large generated data on every probe, use repeatable
+`--exclude-dir DIR` with `bisect` or `probe`, for example `--exclude-dir data/cache`.
+Each path must name an existing directory relative to `--project` (not the
+project root, an absolute path, a path containing `..`, or a symlink/junction
+at any path component). Only the selected subtree is skipped: a directory
+with the same name elsewhere is still copied. The original project is not
+modified. An exclusion cannot contain the selected `--project-subdir`.
+Omitting the option preserves the default copy rules.
+
 By default, the Python running DepBisect creates each fresh virtual
 environment. To test another installed version, pass a trusted executable
 path such as `--python /opt/python3.12/bin/python` before `--test` on
@@ -134,6 +171,32 @@ Include pytest itself in your snapshots if needed. The tested command receives
 exit code semantics: **0 pass, 1 regression, anything else unknown**. Adapt
 test commands to that convention. Avoid commands that return 1 for setup
 errors unrelated to the regression.
+
+A test wrapper with a different exit convention can use `--pass-codes 0,5`
+and `--fail-codes 2` with either `probe` or `bisect`. Each comma-separated
+set replaces its own default; codes must be integers from 0 to 255 and the
+sets must not overlap. Unmapped exits and signals are UNKNOWN. Install,
+dependency checking, environment setup and timeouts are always handled
+independently of this mapping. JSON records an explicitly supplied mapping
+in `runtime.pass_codes` and `runtime.fail_codes`. DepBisect's own exit codes
+are unchanged.
+
+Before an offline search, check whether the two snapshots' required wheel
+filenames are present locally. This static command uses the same optional
+`packaging` dependency as `diff --pep440` (`pip install depbisect-cli[pep440]`):
+
+```bash
+depbisect check-wheelhouse good.txt bad.txt --wheelhouse ./wheels --json
+```
+
+Names and versions are matched using package-name normalization and PEP 440
+version equivalence. Flat pins and supported uv locks are accepted, with the
+usual format overrides, including one explicit-format stdin snapshot (`-`). The command lists missing pairs and invalid wheel
+filenames, never opens wheel archives, installs anything or contacts an
+index. Filename presence is not a guarantee of interpreter/platform
+compatibility, artifact integrity, or a successful install. Exit 0 means
+all required names/versions have matching filenames, 1 means missing
+pairs, and 2 means invalid input.
 
 You can opt into network-backed package installation with `--allow-index`;
 default installation is offline and only prebuilt wheels are accepted.
@@ -420,6 +483,19 @@ pin in both snapshots. Unsupported versions stop the comparison with exit 2.
 Distinct local labels and prereleases still count as changes, and the output
 preserves the original spelling. Role changes remain visible with `--detailed`.
 This option applies only to `diff`.
+
+To compare a snapshot produced by a pipeline, use `-` in place of one snapshot
+path. Because stdin has no filename, select its format explicitly with
+`--input-format flat` or `--input-format uv` (or the side-specific option for
+`diff`). `validate` and `probe` also require an explicit format for stdin;
+`explain` and `export-pins` already use uv. Reports that record a SHA-256 digest
+cover the exact bytes consumed, not re-encoded text. Use `./-` if the input
+really is a file named `-`.
+
+```bash
+python -m depbisect capture | python -m depbisect validate - --input-format flat --json
+cat good.txt | python -m depbisect diff - bad.txt --input-format flat
+```
 
 Use `diff --detailed` to see which changes affect the project's own dependencies.
 
