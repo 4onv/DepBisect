@@ -125,10 +125,29 @@ setup, installation, dependency checks and the test command. In `--json`,
 The total includes individual PASS, FAIL and UNKNOWN probes (not candidate-group outcomes). Cache hits and candidates
 skipped for lack of budget add no trials or time.
 
+### Limit the search to selected changes
+
+Repeat `--include NAME` to vary only those changes against the good snapshot.
+For example, the demo failure requires both of these upgrades together.
+
+```bash
+python -m depbisect bisect demo/good.txt demo/bad.txt --include dbdemo-alpha --include dbdemo-beta --project demo/project --wheelhouse demo/wheelhouse --execute --test python test_regression.py
+```
+
+Choose packages that changed. DepBisect lowercases names and replaces each
+run of `-`, `_` or `.` with a single hyphen. Duplicate names count once. Other
+packages keep their baseline versions or stay absent, including in exported
+candidates. A passing subset leaves the outcome of the full update unknown.
+
+The text report lists the selection. With `--json`, `scope.included` lists
+the normalized names and `scope.total_changes` counts all changes between the
+inputs. `summary.candidate_changes` counts only the selected changes. Omit
+`--include` to search all changes.
+
 ### Check repeated trials for flaky tests
 
 Use `bisect --repeats N` (default 1) to run each unique candidate in N
-fresh environments, including the known-good and known-bad snapshots.
+fresh environments, including the baseline and the initial set of changes.
 Only unanimous PASS or unanimous FAIL establishes that candidate outcome.
 Mixed results and any UNKNOWN observation produce aggregate UNKNOWN.
 `--budget` counts actual executions, not groups: if fewer than N executions
