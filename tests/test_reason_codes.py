@@ -1,13 +1,17 @@
 import contextlib
+import copy
 import io
 import json
 from pathlib import Path
+import pickle
 from subprocess import CalledProcessError, CompletedProcess, TimeoutExpired
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from depbisect.__main__ import main
+from depbisect.core import Outcome
+from depbisect.runner import Runner
 
 
 class ProbeCodes(unittest.TestCase):
@@ -29,6 +33,17 @@ class ProbeCodes(unittest.TestCase):
                          "--execute", "--json", "--test", "python", "private.py"])
         self.assertNotIn("private", out.getvalue() + err.getvalue())
         return code, json.loads(out.getvalue())
+
+    def test_runner_pair_survives_copy_and_pickle(self):
+        runner = Runner({"example": "1"}, self.root, None, ["python", "test.py"], 10)
+        with patch("depbisect.runner.venv.EnvBuilder.create"), \
+                patch("depbisect.runner.subprocess.run", return_value=CompletedProcess([], 1)):
+            result = runner(())
+        for restore in (copy.copy, copy.deepcopy, lambda pair: pickle.loads(pickle.dumps(pair))):
+            with self.subTest(restore=restore):
+                restored = restore(result)
+                self.assertEqual(restored, (Outcome.UNKNOWN, "package installation failed"))
+                self.assertEqual((restored.phase, restored.reason_code), ("install", "install_failed"))
 
     def test_single_probe(self):
         ok, failed = CompletedProcess([], 0), CompletedProcess([], 1)

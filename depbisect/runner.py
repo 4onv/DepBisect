@@ -31,6 +31,9 @@ class ProbeResult(tuple):
         result.reason_code = reason_code
         return result
 
+    def __getnewargs__(self):
+        return (*self, self.phase, self.reason_code)
+
 
 class Runner:
     def __init__(self, good, project, wheelhouse, command, timeout, allow_index=False,
