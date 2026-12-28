@@ -106,6 +106,29 @@ def _probe_one(parser, args, extra):
     return {Outcome.PASS: 0, Outcome.FAIL: 1, Outcome.UNKNOWN: 2}[outcome]
 
 
+def _pep440_changes(good, bad, changes, detailed):
+    try:
+        from packaging.version import InvalidVersion, Version
+    except ImportError:
+        raise ValueError("--pep440 needs packaging; install depbisect-cli[pep440]") from None
+
+    def versions(snapshot):
+        result = {}
+        for name, pin in snapshot.pins.items():
+            try:
+                result[name] = Version(pin)
+            except InvalidVersion:
+                raise ValueError(f"invalid PEP 440 version in {name}=={pin}") from None
+        return result
+
+    # Validate both complete inputs, including unchanged and one-sided pins.
+    before, after = versions(good), versions(bad)
+    compare_roles = detailed and good.direct_dependencies is not None and bad.direct_dependencies is not None
+    return tuple(change for change in changes
+                 if before.get(change.name) != after.get(change.name)
+                 or (compare_roles and change.before_role != change.after_role))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Isolate dependency regressions with reproducible tests.")
     parser.add_argument("--version", action="version", version=f"DepBisect {__version__}")
@@ -118,6 +141,8 @@ def main(argv=None):
                        help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
         p.add_argument("--json", action="store_true")
         if name == "diff":
+            p.add_argument("--pep440", action="store_true",
+                           help="compare versions using PEP 440 equivalence (requires packaging)")
             p.add_argument("--detailed", action="store_true",
                            help="show dependency roles on each side (unknown for flat pins)")
         if name == "bisect":
@@ -165,6 +190,8 @@ def main(argv=None):
         if args.mode == "diff":
             if extra:
                 parser.error("unexpected test arguments")
+            if args.pep440:
+                changes = _pep440_changes(good_snapshot, bad_snapshot, changes, args.detailed)
             if args.json:
                 print(json.dumps([asdict(c) for c in changes], indent=2))
             else:

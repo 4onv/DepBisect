@@ -177,6 +177,15 @@ An explicit choice applies to both snapshots, regardless of their suffixes.
 Invalid input is an error, not a fallback to the other parser. Use `auto` for
 mixed-format comparisons; the restriction on mixed-format bisect still applies.
 
+By default, `diff` compares the exact version strings. To treat equivalent
+PEP 440 versions such as `1.0` and `1.0.0` as equal, install the optional
+extra with `python -m pip install 'depbisect-cli[pep440]'` and run
+`python -m depbisect diff good.txt bad.txt --pep440`. This validates every
+pin in both snapshots. Unsupported versions stop the comparison with exit 2.
+Distinct local labels and prereleases still count as changes, and the output
+preserves the original spelling. Role changes remain visible with `--detailed`.
+This option applies only to `diff`.
+
 Use `diff --detailed` to see which changes affect the project's own dependencies.
 
 ```bash
