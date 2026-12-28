@@ -217,6 +217,11 @@ Flat pins have an `unknown` role, so a comparison involving a flat file only
 reports pin changes. Detailed JSON adds `before_role` and `after_role` to
 each change. Without `--detailed`, the output stays the same.
 
+Use `diff --fail-on-changes` in CI when snapshots must match. It exits 0
+for identical snapshots, 1 for differences, or 2 for invalid input. With
+`--detailed`, role-only changes also count as differences. Text and JSON
+output are unchanged, and without the flag a successful diff still exits 0.
+
 The parser accepts uv lock version 1, revisions 0–5, for a **single virtual root
 project** using the public PyPI registry. It requires a complete reachable
 dependency graph, one exact version per package, universal Python wheels
@@ -272,9 +277,9 @@ removal could not be tested within the budget. For example, `["a"]` means
 the check **without** the change to `a`. Both arrays refer only to the final
 candidate. Skipped checks never contribute to the trial count or outcome totals.
 
-Exit 0 means FOUND (or successful diff); exit 2 means other bisect statuses
-or usage error. Installation failures, dependency conflicts, subprocess
-timeouts and other test exit codes are UNKNOWN.
+Exit 0 means FOUND (or successful diff without `--fail-on-changes`); exit 2
+means other bisect statuses or usage error. Installation failures, dependency
+conflicts, subprocess timeouts and other test exit codes are UNKNOWN.
 
 ## Safety
 

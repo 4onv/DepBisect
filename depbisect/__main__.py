@@ -122,6 +122,8 @@ def main(argv=None):
         if name == "diff":
             p.add_argument("--detailed", action="store_true",
                            help="show dependency roles on each side (unknown for flat pins)")
+            p.add_argument("--fail-on-changes", action="store_true",
+                           help="exit 1 if differences are found (0 identical, 2 invalid input)")
         if name == "bisect":
             p.add_argument("--project", type=Path, required=True)
             p.add_argument("--wheelhouse", type=Path)
@@ -174,7 +176,7 @@ def main(argv=None):
             else:
                 print(f"Snapshots: {good_snapshot.format} ({len(good)} packages) -> {bad_snapshot.format} ({len(bad)} packages)")
                 print("\n".join(map(str, changes)) or "No dependency changes")
-            return 0
+            return 1 if args.fail_on_changes and changes else 0
         _validate_execution_args(parser, args)
         if args.write_candidate is not None:
             target = args.write_candidate

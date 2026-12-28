@@ -36,7 +36,7 @@ wheels = [{{ url = "https://files.pythonhosted.org/{name}-{version}-py3-none-any
 
 
 class DetailedDiff(unittest.TestCase):
-    def compare(self, good, bad, *options):
+    def compare(self, good, bad, *options, expected_exit=0):
         with tempfile.TemporaryDirectory() as directory:
             paths = []
             for name, (suffix, text) in zip(("good", "bad"), (good, bad)):
@@ -45,7 +45,7 @@ class DetailedDiff(unittest.TestCase):
                 paths.append(str(path))
             output = io.StringIO()
             with patch("depbisect.__main__.Runner") as runner, contextlib.redirect_stdout(output):
-                self.assertEqual(main(["diff", *paths, *options]), 0)
+                self.assertEqual(main(["diff", *paths, *options]), expected_exit)
                 runner.assert_not_called()
             return output.getvalue()
 
@@ -81,6 +81,48 @@ class DetailedDiff(unittest.TestCase):
             {"name": "dep", "before": None, "after": "2",
              "before_role": "absent", "after_role": "unknown"},
         ])
+
+    def test_fail_on_changes_preserves_output_for_flat_pins(self):
+        good = (".txt", "lib==1\n")
+        changed = (".txt", "lib==2\n")
+        for output_options in ((), ("--json",)):
+            for bad, code in ((good, 0), (changed, 1)):
+                with self.subTest(bad=bad, options=output_options):
+                    baseline = self.compare(good, bad, *output_options)
+                    actual = self.compare(
+                        good, bad, "--fail-on-changes", *output_options,
+                        expected_exit=code,
+                    )
+                    self.assertEqual(actual, baseline)
+
+    @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
+    def test_fail_on_changes_detects_role_only_changes_when_detailed(self):
+        packages = [("parent", "1", ["child"]), ("child", "1", [])]
+        good = (".lock", lock(["parent"], packages))
+        bad = (".lock", lock(["parent", "child"], packages))
+        self.assertEqual(json.loads(self.compare(good, bad, "--fail-on-changes", "--json")), [])
+        baseline = self.compare(good, bad, "--detailed", "--json")
+        self.assertEqual(
+            self.compare(
+                good, bad, "--detailed", "--fail-on-changes", "--json",
+                expected_exit=1,
+            ),
+            baseline,
+        )
+        self.assertEqual(json.loads(baseline), [
+            {"name": "child", "before": "1", "after": "1",
+             "before_role": "transitive", "after_role": "direct"},
+        ])
+
+    def test_fail_on_changes_invalid_input_still_exits_two(self):
+        good = (".txt", "lib==1\n")
+        bad = (".txt", "lib>=2\n")
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as raised:
+            self.compare(good, bad, "--fail-on-changes")
+        self.assertEqual(raised.exception.code, 2)
+        self.assertNotIn("unrecognized arguments", stderr.getvalue())
+        self.assertIn("expected an exact name==version pin", stderr.getvalue())
 
     @unittest.skipUnless(lockfiles.tomllib, "uv lock parsing requires Python 3.11")
     def test_mixed_formats_do_not_invent_role_changes(self):
