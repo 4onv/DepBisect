@@ -120,6 +120,10 @@ def main(argv=None):
                        help="format of both input snapshots (default: auto; .lock means uv, otherwise flat)")
         p.add_argument("--json", action="store_true")
         if name == "diff":
+            p.add_argument("--good-format", choices=INPUT_FORMATS,
+                           help="override --input-format for the known-good snapshot")
+            p.add_argument("--bad-format", choices=INPUT_FORMATS,
+                           help="override --input-format for the known-bad snapshot")
             p.add_argument("--detailed", action="store_true",
                            help="show dependency roles on each side (unknown for flat pins)")
         if name == "bisect":
@@ -158,8 +162,12 @@ def main(argv=None):
     try:
         if args.mode == "probe":
             return _probe_one(parser, args, extra)
-        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
-        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
+        good_format = bad_format = args.input_format
+        if args.mode == "diff":
+            good_format = args.good_format or args.input_format
+            bad_format = args.bad_format or args.input_format
+        good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=good_format)
+        bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=bad_format)
         validate_pair(good_snapshot, bad_snapshot, executing=args.mode == "bisect")
         good, bad = good_snapshot.pins, bad_snapshot.pins
         if args.mode == "diff" and args.detailed:
