@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from depbisect import lockfiles
 from depbisect.__main__ import main
-from depbisect.core import Outcome
+from depbisect.core import Outcome, ProbeResult
 
 
 class SingleProbe(unittest.TestCase):
@@ -51,6 +51,17 @@ class SingleProbe(unittest.TestCase):
                 self.assertEqual(report["inputs"]["snapshot"]["packages"], 1)
                 self.assertEqual(report["runtime"]["index_mode"], "offline")
                 self.assertNotIn("pytest", output.getvalue())
+
+    def test_phase_times_are_reported_next_to_the_total(self):
+        output = io.StringIO()
+        phases = {"setup": 0.25, "install": 0.125}
+        with patch("depbisect.__main__.Runner") as runner, contextlib.redirect_stdout(output):
+            runner.return_value.return_value = ProbeResult(
+                Outcome.UNKNOWN, "package installation timed out", phases)
+            self.assertEqual(main(self.args("--execute", "--allow-index", "--json")), 2)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report["phase_seconds"], phases)
+        self.assertGreaterEqual(report["duration_seconds"], 0)
 
     def test_plain_text_and_explicit_index_permission(self):
         output = io.StringIO()

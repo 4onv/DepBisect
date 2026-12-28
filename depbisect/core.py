@@ -1,5 +1,5 @@
 """Dependency snapshots and bounded delta debugging."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 import re
 from pathlib import Path
@@ -57,12 +57,21 @@ class Outcome(str, Enum):
     FAIL = "FAIL"
     UNKNOWN = "UNKNOWN"
 
+class ProbeResult(tuple):
+    """An (outcome, reason) pair that also knows how long each phase it reached took."""
+    def __new__(cls, outcome, reason, phase_seconds):
+        result = super().__new__(cls, (outcome, reason))
+        result.phase_seconds = phase_seconds
+        return result
+
 @dataclass
 class Trial:
     changes: tuple[Change, ...]
     outcome: Outcome
     reason: str
     duration_seconds: float
+    # Only phases the probe reached; empty for a probe that returns a plain pair.
+    phase_seconds: dict[str, float] = field(default_factory=dict)
 
 @dataclass
 class Result:
@@ -91,9 +100,10 @@ def isolate(changes: tuple[Change, ...], probe: Callable, budget: int = 64, *, r
         outcomes = []
         for _ in range(repeats):
             started = monotonic()
-            outcome, reason = probe(key)
+            result = probe(key)
             duration = monotonic() - started
-            trials.append(Trial(key, outcome, reason, duration))
+            outcome, reason = result
+            trials.append(Trial(key, outcome, reason, duration, getattr(result, "phase_seconds", {})))
             outcomes.append(outcome)
         aggregate = outcomes[0] if all(o == outcomes[0] for o in outcomes) else Outcome.UNKNOWN
         cache[key] = aggregate

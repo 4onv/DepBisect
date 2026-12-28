@@ -5,7 +5,9 @@ import shutil
 import subprocess
 import tempfile
 import venv
-from .core import Outcome, apply
+from contextlib import contextmanager
+from time import monotonic
+from .core import Outcome, ProbeResult, apply
 
 EXCLUDED = {".git", ".venv", "venv", "__pycache__", ".pytest_cache", ".env",
             ".env.local", ".env.production", "node_modules", ".mypy_cache", ".tox",
@@ -32,31 +34,46 @@ class Runner:
         self.allow_index = allow_index
 
     def __call__(self, changes):
-        pins = apply(self.good, changes)
+        phase_seconds = {}
+        outcome, reason = self._probe(apply(self.good, changes), phase_seconds)
+        return ProbeResult(outcome, reason, phase_seconds)
+
+    def _probe(self, pins, phase_seconds):
         phase = "environment setup"
+
+        @contextmanager
+        def timed(name):
+            started = monotonic()
+            try:
+                yield
+            finally:
+                # A phase that times out or fails still took this long.
+                phase_seconds[name] = monotonic() - started
+
         try:
             with tempfile.TemporaryDirectory(prefix="depbisect-") as root:
                 root = pathlib.Path(root)
-                work = root / "project"
-                copy_project(self.project, work, wheelhouse=self.wheelhouse)
-                home = root / "home"
-                home.mkdir()
-                venv_dir = root / "venv"
-                # Match python -m venv. Copying a relocatable macOS interpreter
-                # can leave it unable to find libpython relative to the executable.
-                venv.EnvBuilder(with_pip=True, symlinks=os.name != "nt").create(venv_dir)
-                bindir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
-                python = bindir / ("python.exe" if os.name == "nt" else "python")
-                env = {"PATH": str(bindir) + os.pathsep + os.defpath,
-                       "HOME": str(home), "USERPROFILE": str(home),
-                       "VIRTUAL_ENV": str(venv_dir), "PIP_CONFIG_FILE": os.devnull,
-                       "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1",
-                       "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
-                       "TMPDIR": str(root), "TMP": str(root), "TEMP": str(root)}
-                for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"):
-                    if key in os.environ: env[key] = os.environ[key]
-                req = root / "pins.txt"
-                req.write_text("".join(f"{n}=={v}\n" for n, v in sorted(pins.items())))
+                with timed("setup"):
+                    work = root / "project"
+                    copy_project(self.project, work, wheelhouse=self.wheelhouse)
+                    home = root / "home"
+                    home.mkdir()
+                    venv_dir = root / "venv"
+                    # Match python -m venv. Copying a relocatable macOS interpreter
+                    # can leave it unable to find libpython relative to the executable.
+                    venv.EnvBuilder(with_pip=True, symlinks=os.name != "nt").create(venv_dir)
+                    bindir = venv_dir / ("Scripts" if os.name == "nt" else "bin")
+                    python = bindir / ("python.exe" if os.name == "nt" else "python")
+                    env = {"PATH": str(bindir) + os.pathsep + os.defpath,
+                           "HOME": str(home), "USERPROFILE": str(home),
+                           "VIRTUAL_ENV": str(venv_dir), "PIP_CONFIG_FILE": os.devnull,
+                           "PIP_DISABLE_PIP_VERSION_CHECK": "1", "PIP_NO_INPUT": "1",
+                           "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1",
+                           "TMPDIR": str(root), "TMP": str(root), "TEMP": str(root)}
+                    for key in ("SYSTEMROOT", "WINDIR", "COMSPEC", "PATHEXT"):
+                        if key in os.environ: env[key] = os.environ[key]
+                    req = root / "pins.txt"
+                    req.write_text("".join(f"{n}=={v}\n" for n, v in sorted(pins.items())))
                 def run(args):
                     return subprocess.run(args, cwd=work, env=env,
                                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -69,15 +86,20 @@ class Runner:
                     if self.wheelhouse:
                         install += ["--find-links", str(self.wheelhouse)]
                     phase = "package installation"
-                    if run(install):
+                    with timed("install"):
+                        code = run(install)
+                    if code:
                         return Outcome.UNKNOWN, "package installation failed"
                 phase = "dependency check"
-                if run([str(python), "-m", "pip", "check"]):
+                with timed("dependency_check"):
+                    code = run([str(python), "-m", "pip", "check"])
+                if code:
                     return Outcome.UNKNOWN, "dependency constraints are inconsistent"
                 command = [str(python) if self.command[0] in ("python", "python3") else self.command[0],
                            *self.command[1:]]
                 phase = "test command"
-                code = run(command)
+                with timed("test"):
+                    code = run(command)
                 if code == 0:
                     return Outcome.PASS, "test exit 0"
                 if code == 1:

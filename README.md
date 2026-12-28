@@ -115,6 +115,13 @@ setup, installation, dependency checks and the test command. In `--json`,
 The total includes individual PASS, FAIL and UNKNOWN probes (not candidate-group outcomes). Cache hits and candidates
 skipped for lack of budget add no trials or time.
 
+`trials[].phase_seconds` (and `phase_seconds` in `probe --json`) splits that time
+into `setup` (project copy and fresh venv), `install`, `dependency_check` and
+`test`. A phase that times out or fails is included with the time it took.
+Phases that were not reached are left out, and so is `install` when a snapshot
+has no pins. The parts add up to slightly less than `duration_seconds`, which
+also covers removing the temporary directory.
+
 ### Check repeated trials for flaky tests
 
 Use `bisect --repeats N` (default 1) to run each unique candidate in N

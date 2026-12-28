@@ -39,9 +39,10 @@ def _with_progress(probe, budget):
         count += 1
         label = f"Probe {count}/{budget} (changes={len(changes)})"
         print(f"{label} started", file=sys.stderr, flush=True)
-        outcome, reason = probe(changes)
+        result = probe(changes)
+        outcome, reason = result
         print(f"{label} {outcome.value}: {reason}", file=sys.stderr, flush=True)
-        return outcome, reason
+        return result
 
     return run
 
@@ -87,13 +88,15 @@ def _probe_one(parser, args, extra):
     runner = Runner(snapshot.pins, args.project, args.wheelhouse, args.test + extra,
                     args.timeout, args.allow_index)
     started = monotonic()
-    outcome, reason = runner(())
+    result = runner(())
     duration = monotonic() - started
+    outcome, reason = result
     report = {
         "status": outcome.value,
         "reason": reason,
         "probes": 1,
         "duration_seconds": duration,
+        "phase_seconds": getattr(result, "phase_seconds", {}),
         "inputs": {"snapshot_sha256": digest, "snapshot": snapshot.metadata()},
     }
     if snapshot.format == "uv":
