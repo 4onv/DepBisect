@@ -182,6 +182,34 @@ with another suffix, select the parser using `--input-format flat` or
 `--input-format uv`, respectively. Installation is offline unless `--allow-index`
 is explicitly provided; the `--execute` opt-in remains required.
 
+### Errors as JSON
+
+Add `--json-errors` to `diff`, `probe` or `bisect` when a script reads the
+output. Invalid input is then reported as one JSON object on stdout instead of
+the usage text on stderr:
+
+```json
+{
+  "error": {
+    "category": "path",
+    "message": "--wheelhouse must be a directory",
+    "exit_code": 2
+  }
+}
+```
+
+`category` is one of these fixed values. The wording of `message` may change.
+
+- `usage`: an option is missing, unknown, invalid or conflicts with another one.
+- `path`: a file or directory is missing, can't be read or written, or can't be
+  used for that option.
+- `snapshot`: a snapshot was read but not accepted, for example because of a
+  malformed pin or an unsupported uv lock.
+
+The exit code is 2 with or without the flag. An UNKNOWN probe and an unfinished
+bisect also exit 2, but they print a normal report without `error`. The flag
+does not change successful output, so combine it with `--json` as needed.
+
 ## Native uv.lock support (v0.2)
 
 For a supported uv lock, name it `uv.lock` or another filename ending in `.lock`.
