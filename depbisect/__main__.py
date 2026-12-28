@@ -18,6 +18,7 @@ from .lockfiles import (
     validate_snapshot,
 )
 from .runner import Runner
+from .summary import summarize
 
 def _next_step(result):
     if result.status == "PARTIAL":
@@ -144,6 +145,8 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description="Isolate dependency regressions with reproducible tests.")
     parser.add_argument("--version", action="version", version=f"DepBisect {__version__}")
     sub = parser.add_subparsers(dest="mode", required=True)
+    p = sub.add_parser("summarize", help="format a saved bisect report as Markdown")
+    p.add_argument("report", type=Path, help="JSON file from bisect --json")
     for name in ("diff", "bisect"):
         p = sub.add_parser(name)
         p.add_argument("good", type=Path, help="known-good flat pins or .lock (uv) snapshot")
@@ -206,6 +209,11 @@ def main(argv=None):
             return 0
         if args.mode == "probe":
             return _probe_one(parser, args, extra)
+        if args.mode == "summarize":
+            if extra:
+                parser.error("unexpected test arguments")
+            print(summarize(args.report))
+            return 0
         good_snapshot, good_sha256 = read_snapshot_with_hash(args.good, input_format=args.input_format)
         bad_snapshot, bad_sha256 = read_snapshot_with_hash(args.bad, input_format=args.input_format)
         validate_pair(good_snapshot, bad_snapshot, executing=args.mode == "bisect")

@@ -322,6 +322,24 @@ Exit 0 means FOUND (or successful diff without `--fail-on-changes`); exit 2
 means other bisect statuses or usage error. Installation failures, dependency
 conflicts, subprocess timeouts and other test exit codes are UNKNOWN.
 
+### Summarize a saved bisect report
+
+Save the output of `bisect --json` as `report.json`, then run the following
+command to print a Markdown summary.
+
+```bash
+python -m depbisect summarize report.json
+```
+
+The summary counts individual attempts, including repeats. It shows the
+failing candidate when available and lists any UNKNOWN or skipped removal
+checks. Review the package names and versions before sharing. The formatter
+omits commands, paths, subprocess output and free-text reasons. It reads
+only the saved report and never runs tests or posts the result.
+
+A successful summary exits 0 for every bisect status. Unreadable files and
+invalid reports exit 2.
+
 ## Safety
 
 Only run **trusted test code and wheels**. This CLI requires `--execute`
