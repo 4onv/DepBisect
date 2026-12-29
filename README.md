@@ -75,6 +75,19 @@ Unlike `git bisect`, which usually searches project commits, DepBisect varies
 the package versions while keeping a selected copy of your project fixed.
 It is not a dependency resolver, vulnerability scanner or security sandbox.
 
+## Save a run report
+
+Add `--save-report run.json` to `probe` or `bisect` before `--test` to keep a
+JSON artifact alongside the normal terminal output. The file contains the
+same evidence as `--json`, including failed or inconclusive runs. With
+`--json --report-version 1` it contains the same versioned envelope as stdout.
+Progress stays on stderr and the run keeps its exit status.
+
+Choose a new file in an existing directory, separate from `--write-candidate`.
+DepBisect checks the destination before probing and creates the file exclusively
+when the result is ready. A path or write error exits with status 2.
+Invalid input does not produce a run report.
+
 ## Versioned JSON reports
 
 Existing `diff --json`, `probe --json` and `bisect --json` output remains unchanged.
